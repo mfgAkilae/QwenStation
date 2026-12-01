@@ -80,6 +80,7 @@ class Config:
     api_port: int = 8000
     station_port: int = 8010
     autostart: bool = True
+    check_updates: bool = True
     close_action: str = "stop"  # "stop": closing the window stops the model. "keep": only "Quit" does.
     gpu_match: str = "5090"
     register_clients: bool = True  # off: no agent config is touched at all (--no-register-clients)
@@ -202,6 +203,7 @@ _FILE_KEYS = {
     "api_port": int,
     "station_port": int,
     "autostart": bool,
+    "check_updates": bool,
     "close_action": str,
     "gpu_match": str,
     "register_clients": bool,

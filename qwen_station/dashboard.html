@@ -85,6 +85,16 @@ select:disabled { opacity: .55; cursor: not-allowed; }
 .warnline { display: flex; gap: 9px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--warn); background: rgba(226, 169, 59, .08); color: var(--ink); font-size: 13px; }
 .warnline svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 2px; }
 .banner { display: none; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--bad); color: var(--bad); background: var(--panel); font-size: 13px; }
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(92, 200, 214, .42); background: var(--data-soft); font-size: 13px; }
+.update-banner[data-tone="bad"] { border-color: var(--bad); background: var(--panel); }
+.update-main { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.update-main b { font: 600 13.5px var(--display); color: var(--ink); }
+.update-main span { color: var(--ink-2); font-size: 12px; }
+.update-main a { color: var(--data); text-decoration: none; margin-left: 6px; font-weight: 500; }
+.update-main a:hover { text-decoration: underline; }
+.update-prog { margin-top: 4px; max-width: 360px; }
+.update-prog .meter { margin: 0; height: 6px; }
+.update-actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 
 /* ---- grid & panels ---- */
 .grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr); }
@@ -422,6 +432,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
 <div class="wrap">
   <div class="banner" id="banner" role="alert"></div>
   <div class="banner" id="connectionError" role="alert"></div>
+  <div class="update-banner" id="updateBanner" role="status" hidden></div>
 
   <header class="top">
     <div class="ident">
@@ -676,6 +687,18 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
             <label><input type="radio" name="closeAction" value="keep"><span>Keep running</span></label>
           </div>
         </div>
+
+        <div class="s-row" data-key="check_updates">
+          <div>
+            <label for="checkUpdates">Automatic update checks</label>
+            <small>Checks GitHub Releases (SHA-256 verified before install).</small>
+            <small class="state" id="updateStatusText"></small>
+          </div>
+          <div class="line">
+            <button class="btn sm" id="checkUpdatesNow" type="button">Check now</button>
+            <input class="switch" id="checkUpdates" type="checkbox" role="switch">
+          </div>
+        </div>
       </div>
 
       <p class="note" id="reachWindows" hidden>Windows asks for admin approval once to add the firewall rule.</p>
@@ -920,6 +943,7 @@ function render() {
   primary.disabled = s.state === "stopping" || s.state === "preflight" || inSetup(s);
 
   renderHero(s);
+  renderUpdate(s);
   renderGpu(s);
   if (ready) {
     renderLiveSlots(s);
@@ -931,6 +955,98 @@ function render() {
   renderRequests(s);
   renderModels(s);
   renderClients(s);
+}
+
+function renderUpdate(s) {
+  const u = s.update;
+  const box = $("updateBanner");
+  const stText = $("updateStatusText");
+  const chkBtn = $("checkUpdatesNow");
+  if (!u) { box.hidden = true; return; }
+
+  const busy = ["checking", "downloading", "verifying", "restarting"].includes(u.status);
+  if (chkBtn) {
+    chkBtn.disabled = busy;
+    chkBtn.textContent = u.status === "checking" ? "Checking…" : "Check now";
+  }
+  if (stText) {
+    let label = `Current: v${u.current}`;
+    let tone = "";
+    if (u.status === "checking") label += " · Checking GitHub…";
+    else if (u.status === "up_to_date") { label += " · Up to date"; tone = "ok"; }
+    else if (u.status === "available" && u.available) { label += ` · Update v${u.available.version} available`; tone = "outdated"; }
+    else if (u.status === "downloading") label += " · Downloading update…";
+    else if (u.status === "verifying") label += " · Verifying SHA-256…";
+    else if (u.status === "restarting") label += " · Restarting…";
+    else if (u.status === "error" && u.error) { label = u.error; tone = "error"; }
+    stText.textContent = label;
+    stText.dataset.s = tone;
+  }
+
+  if (u.status === "restarting" && !store.restartingForUpdate && !s.station.mock) {
+    store.restartingForUpdate = true;
+    store.quit = true;
+    const ver = u.available ? u.available.version : "the new version";
+    document.body.innerHTML = `<div class="wrap"><div class="notice" style="margin-top:20vh"><h2>Updating to Qwen Station v${esc(ver)}</h2><p>Stopping the model, installing the verified update, and restarting automatically…</p></div></div>`;
+    setTimeout(() => { try { window.close(); } catch {} }, 1800);
+    const waitNew = async () => {
+      try {
+        const res = await fetch("/api/ping", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.version && data.version !== u.current) { location.reload(); return; }
+        }
+      } catch {}
+      setTimeout(waitNew, 1500);
+    };
+    setTimeout(waitNew, 2500);
+    return;
+  }
+
+  const show = (u.status === "available" && u.available && !u.dismissed)
+    || ["downloading", "verifying", "restarting"].includes(u.status)
+    || (u.status === "error" && !!u.error);
+  box.hidden = !show;
+  if (!show) return;
+
+  const sig = JSON.stringify([u.status, u.available && u.available.version, u.progress, u.error, u.can_self_update]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.dataset.tone = u.status === "error" ? "bad" : "";
+
+  const rel = u.available;
+  const link = rel ? `<a href="${esc(rel.url)}" target="_blank" rel="noopener noreferrer">Release notes ↗</a>` : "";
+  if (u.status === "available" && rel) {
+    const size = rel.asset_size ? `${nf1.format(rel.asset_size / 1e6)} MB` : "";
+    const detail = [rel.summary || rel.title, size].filter(Boolean).join(" · ");
+    const action = u.can_self_update || s.station.mock
+      ? `<button class="btn sm primary" type="button" data-upd="install">Update &amp; restart</button>`
+      : `<a class="btn sm primary" href="${esc(rel.url)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none">Download ↗</a>`;
+    box.innerHTML = `<div class="update-main"><b>Update available: Qwen Station v${esc(rel.version)}</b>
+      <span>${esc(detail)}${link}</span></div>
+      <div class="update-actions">${action}<button class="btn sm ghost" type="button" data-upd="dismiss">Dismiss</button></div>`;
+  } else if (u.status === "downloading" || u.status === "verifying") {
+    const done = u.progress && u.progress[0] ? u.progress[0] : 0;
+    const total = u.progress && u.progress[1] ? u.progress[1] : (rel && rel.asset_size) || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const heading = u.status === "verifying"
+      ? `Verifying SHA-256 for v${esc(rel ? rel.version : "")}…`
+      : `Downloading Qwen Station v${esc(rel ? rel.version : "")}…`;
+    const sub = u.status === "verifying"
+      ? "Checking cryptographic checksum before installing."
+      : total > 0 ? `${pct}% · ${nf1.format(done / 1e6)} / ${nf1.format(total / 1e6)} MB` : "Connecting to GitHub…";
+    box.innerHTML = `<div class="update-main"><b>${heading}</b><span>${esc(sub)}</span>
+      <div class="update-prog"><div class="meter"><i style="width:${u.status === "verifying" ? 100 : pct}%"></i></div></div></div>
+      <div class="update-actions"><button class="btn sm" type="button" data-upd="cancel">Cancel</button></div>`;
+  } else if (u.status === "restarting") {
+    box.innerHTML = `<div class="update-main"><b>Installing Qwen Station v${esc(rel ? rel.version : "")}…</b>
+      <span>Stopping the current session and restarting automatically.</span></div>`;
+  } else if (u.status === "error") {
+    const retryAct = rel ? "install" : "check";
+    box.innerHTML = `<div class="update-main"><b>Update failed</b><span>${esc(u.error)}${link}</span></div>
+      <div class="update-actions"><button class="btn sm primary" type="button" data-upd="${retryAct}">Try again</button>
+      <button class="btn sm ghost" type="button" data-upd="dismiss">Dismiss</button></div>`;
+  }
 }
 
 function renderHero(s) {
@@ -1694,6 +1810,26 @@ document.addEventListener("click", (event) => {
   if (button) copyText(button, $(button.dataset.copy));
 });
 $("copyLog").addEventListener("click", () => copyText($("copyLog"), $("log")));
+$("updateBanner").addEventListener("click", async (event) => {
+  const btn = event.target.closest("[data-upd]");
+  if (!btn || btn.disabled) return;
+  const kind = btn.dataset.upd;
+  if (kind === "install") {
+    const s = store.state;
+    if (s && s.state === "ready" && s.live && s.live.running > 0) {
+      if (!confirm("A request is currently running. Stop the model, install the update, and restart?")) return;
+    }
+    btn.disabled = true;
+    if (!await act("/api/update/install")) btn.disabled = false;
+  } else if (kind === "cancel") {
+    await act("/api/update/cancel");
+  } else if (kind === "dismiss") {
+    await act("/api/update/dismiss");
+  } else if (kind === "check") {
+    await act("/api/update/check");
+  }
+});
+$("checkUpdatesNow").addEventListener("click", () => act("/api/update/check"));
 $("modelsSection").addEventListener("click", async (event) => {
   const cancelBtn = event.target.closest("[data-cancel-model]");
   if (cancelBtn) {
@@ -1895,6 +2031,8 @@ function fillSettings(data) {
   $("fitContext").checked = v.fit_context;
   $("vision").checked = v.vision;
   $("autostart").checked = v.autostart;
+  $("checkUpdates").checked = v.check_updates !== false;
+  if (store.state) renderUpdate(store.state);
   $("agentRows").innerHTML = data.agents.map((agent) => {
     const state = (data.clients || {})[agent.id];
     const stText = state && state.selected && AGENT_STATE[state.status]
@@ -1935,7 +2073,8 @@ async function saveSettings() {
     weights: $("weights").value, spec: $("spec").value, kv_cache: $("kvCache").value,
     main_first: $("mainFirst").checked, subagent_context: Number($("subagentContext").value) || 0,
     fit_context: $("fitContext").checked, vision: $("vision").checked,
-    autostart: $("autostart").checked, agents: chosenAgents(), close_action: radio("closeAction"),
+    autostart: $("autostart").checked, check_updates: $("checkUpdates").checked,
+    agents: chosenAgents(), close_action: radio("closeAction"),
     extra_args: $("extraArgs").value, extra_env: $("extraEnv").value };
   let result;
   try { result = await api("/api/settings", { values }); } catch (error) { settingsError("", `The settings could not be saved: ${error.message}`); return; }

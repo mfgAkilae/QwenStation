@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, clients, installer, metrics, settings
+from . import __version__, clients, installer, metrics, settings, updater
 from .config import (
     AGENT_IDS,
     MODEL_ID,
@@ -57,6 +57,7 @@ class Station:
         self.supervisor = supervisor or Supervisor(config)
         self.setup = make_setup(config, self.supervisor.log)
         self.setup.on_done = self._on_setup_done
+        self.updater = updater.Updater(config, self.supervisor.log)
         self.auto_setup = False  # --setup: start a needed setup without waiting for the click
         self.setup_location = ""
         self.console = False  # --console: print the log to the terminal
@@ -92,6 +93,17 @@ class Station:
         settings.local_addresses()
         self.gpu.start()
         threading.Thread(target=self._poll_loop, name="poller", daemon=True).start()
+        if not self.config.mock:
+            threading.Thread(target=self._update_loop, name="updater", daemon=True).start()
+
+    def _update_loop(self) -> None:
+        if self.quit_event.wait(updater.STARTUP_CHECK_DELAY_SECONDS):
+            return
+        while not self.quit_event.is_set():
+            if self.config.check_updates:
+                self.updater.check_sync(manual=False)
+            if self.quit_event.wait(updater.CHECK_INTERVAL_SECONDS):
+                return
 
     def _poll_loop(self) -> None:
         tick = 0
@@ -253,6 +265,7 @@ class Station:
                         for name, values in PRESETS.items()},
             **snapshot,
             "setup": setup_snap,
+            "update": self.updater.snapshot(),
             "phases": supervisor.phases() if snapshot["state"] in ("starting", "preflight") else [],
             "live": self.tracker.latest if ready else None,
             "totals": self.tracker.totals() if ready else None,
@@ -486,9 +499,29 @@ class Station:
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, name="http", daemon=True).start()
 
+    def apply_update(self) -> dict:
+        if self.setup.state == "running":
+            return {"ok": False, "error": "Finish or cancel the active model download first."}
+        return self.updater.start_install(self._handoff_update)
+
+    def _handoff_update(self, staged_path: Path) -> None:
+        if self.config.mock:
+            return
+        relaunch_args: list[str] = []
+        if not self.config.open_window:
+            relaunch_args.append("--no-window")
+        if self.console:
+            relaunch_args.append("--console")
+        portable_target = Path(sys.executable).resolve() if (os.name == "nt" and installer.is_portable()) else None
+        updater.spawn_handoff(staged_path, os.getpid(), relaunch_args=relaunch_args, portable_target=portable_target)
+        # Brief pause so the dashboard sees status="restarting" before the HTTP server shuts down.
+        self.quit_event.wait(0.8)
+        self.quit_event.set()
+
     def shutdown(self) -> None:
         self.quit_event.set()
         try:
+            self.updater.cancel()
             self.setup.cancel()
             self.supervisor.shutdown()
         finally:
@@ -499,6 +532,8 @@ class Station:
 
     def _boot(self) -> None:
         try:
+            if not self.config.mock:
+                updater.cleanup_old_updates()
             if self.setup.check() == "needed" and self.setup.reason == "app":
                 self.setup.install_app_only()
             if self.setup.state == "needed" and (self.auto_setup or self.setup.reason == "update"):
@@ -742,6 +777,17 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/model/switch":
             weights_key = str(payload.get("weights") or "").strip()
             self._json(200, station.switch_model(weights_key))
+        elif url.path == "/api/update/check":
+            started = station.updater.check_async(manual=True)
+            self._json(200, {"ok": True, "started": started})
+        elif url.path == "/api/update/install":
+            self._json(200, station.apply_update())
+        elif url.path == "/api/update/cancel":
+            station.updater.cancel()
+            self._json(200, {"ok": True})
+        elif url.path == "/api/update/dismiss":
+            station.updater.dismiss()
+            self._json(200, {"ok": True})
         elif url.path == "/api/quit":
             self._json(200, {"ok": True})
             station.quit_event.set()

@@ -741,5 +741,131 @@ class SpecializedModelsTests(unittest.TestCase):
             self.assertEqual(opts["huihui"]["short"], "Huihui Abliterated")
 
 
+class AutoUpdaterTests(unittest.TestCase):
+    def test_version_parsing_and_release_selection(self):
+        from qwen_station import updater
+
+        self.assertTrue(updater.is_newer("v3.0.0-q27.10", "3.0.0-q27.9"))
+        self.assertTrue(updater.is_newer("v3.0.0", "3.0.0-q27.99"))
+        self.assertFalse(updater.is_newer("v3.0.0-q27.9", "3.0.0-q27.9"))
+        self.assertFalse(updater.is_newer("v2.2.0", "3.0.0-q27.9"))
+        self.assertFalse(updater.is_newer("v3.0.0-q27.8", "3.0.0-q27.9"))
+
+        sha = "a" * 64
+        self.assertEqual(updater.parse_sha256_file(f"{sha}  Qwen-Station-Setup-3.0.0-q27.10.exe\n", "Qwen-Station-Setup-3.0.0-q27.10.exe"), sha)
+
+        releases = [
+            # Draft: must be ignored
+            {"tag_name": "v3.0.0-q27.99", "draft": True, "assets": []},
+            # Missing .sha256: must be ignored
+            {
+                "tag_name": "v3.0.0-q27.12",
+                "draft": False,
+                "assets": [{"name": "Qwen-Station-Setup-3.0.0-q27.12.exe", "size": 100,
+                            "browser_download_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.12/Qwen-Station-Setup-3.0.0-q27.12.exe"}],
+            },
+            # Untrusted host: must be ignored
+            {
+                "tag_name": "v3.0.0-q27.11",
+                "draft": False,
+                "assets": [
+                    {"name": "Qwen-Station-Setup-3.0.0-q27.11.exe", "size": 100, "browser_download_url": "https://evil.example/a.exe"},
+                    {"name": "Qwen-Station-Setup-3.0.0-q27.11.exe.sha256", "size": 90, "browser_download_url": "https://evil.example/a.sha256"},
+                ],
+            },
+            # Valid release for both Windows and Linux
+            {
+                "tag_name": "v3.0.0-q27.10",
+                "name": "Qwen Station 3.0.0-q27.10",
+                "html_url": "https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.10",
+                "body": "# Title\n**Awesome update summary**\n",
+                "draft": False,
+                "assets": [
+                    {"name": "Qwen-Station-Setup-3.0.0-q27.10.exe", "size": 40_000_000,
+                     "browser_download_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.10/Qwen-Station-Setup-3.0.0-q27.10.exe"},
+                    {"name": "Qwen-Station-Setup-3.0.0-q27.10.exe.sha256", "size": 100,
+                     "browser_download_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.10/Qwen-Station-Setup-3.0.0-q27.10.exe.sha256"},
+                    {"name": "Qwen-Station-3.0.0-q27.10-x86_64.AppImage", "size": 34_000_000,
+                     "browser_download_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.10/Qwen-Station-3.0.0-q27.10-x86_64.AppImage"},
+                    {"name": "Qwen-Station-3.0.0-q27.10-x86_64.AppImage.sha256", "size": 100,
+                     "browser_download_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.10/Qwen-Station-3.0.0-q27.10-x86_64.AppImage.sha256"},
+                ],
+            },
+        ]
+        win = updater.pick_release(releases, current_version="3.0.0-q27.9", platform_name="windows")
+        lin = updater.pick_release(releases, current_version="3.0.0-q27.9", platform_name="linux")
+        self.assertIsNotNone(win)
+        self.assertEqual(win["version"], "3.0.0-q27.10")
+        self.assertEqual(win["asset_name"], "Qwen-Station-Setup-3.0.0-q27.10.exe")
+        self.assertEqual(win["summary"], "Awesome update summary")
+        self.assertIsNotNone(lin)
+        self.assertEqual(lin["asset_name"], "Qwen-Station-3.0.0-q27.10-x86_64.AppImage")
+        self.assertIsNone(updater.pick_release(releases, current_version="3.0.0-q27.10", platform_name="windows"))
+
+    def test_updater_verifies_sha256_and_rejects_tampered_binary(self):
+        import io
+        from qwen_station import updater
+        from qwen_station.config import Config
+
+        payload = b"fake-qwen-station-binary-payload-v3.0.0-q27.10"
+        good_sha = hashlib.sha256(payload).hexdigest()
+        bad_sha = "0" * 64
+
+        class _Resp(io.BytesIO):
+            def __init__(self, data: bytes):
+                super().__init__(data)
+                self.headers = {"Content-Length": str(len(data))}
+            def __enter__(self): return self
+            def __exit__(self, *a): self.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            upd_dir = Path(tmp) / "updates"
+            upd_dir.mkdir()
+            log = mock.MagicMock()
+            u = updater.Updater(Config(mock=False), log, current_version="3.0.0-q27.9", allow_self_update=True)
+            u.release = {
+                "version": "3.0.0-q27.10",
+                "tag": "v3.0.0-q27.10",
+                "title": "v3.0.0-q27.10",
+                "url": "https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.10",
+                "asset_name": "Qwen-Station-Setup-3.0.0-q27.10.exe",
+                "asset_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.10/Qwen-Station-Setup-3.0.0-q27.10.exe",
+                "asset_size": len(payload),
+                "sha256_url": "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.10/Qwen-Station-Setup-3.0.0-q27.10.exe.sha256",
+                "summary": "",
+            }
+            u.status = "available"
+
+            # 1. Tampered SHA256 must fail and NEVER call on_ready.
+            called = []
+            def fake_open_bad(url, headers=None, timeout=30):
+                return _Resp(f"{bad_sha}  Qwen-Station-Setup-3.0.0-q27.10.exe\n".encode() if url.endswith(".sha256") else payload)
+
+            with mock.patch.object(updater, "updates_dir", return_value=upd_dir), \
+                 mock.patch.object(updater, "_http_open", side_effect=fake_open_bad):
+                u._run_install(dict(u.release), lambda p: called.append(p))
+            self.assertEqual(called, [])
+            self.assertEqual(u.status, "error")
+            self.assertIn("SHA-256", u.error)
+            self.assertFalse((upd_dir / "Qwen-Station-Setup-3.0.0-q27.10.exe").exists())
+
+            # 2. Valid SHA256 writes verified staged binary and calls on_ready.
+            u.status = "available"
+            u.error = ""
+            def fake_open_ok(url, headers=None, timeout=30):
+                return _Resp(f"{good_sha}  Qwen-Station-Setup-3.0.0-q27.10.exe\n".encode() if url.endswith(".sha256") else payload)
+
+            with mock.patch.object(updater, "updates_dir", return_value=upd_dir), \
+                 mock.patch.object(updater, "_http_open", side_effect=fake_open_ok):
+                u._run_install(dict(u.release), lambda p: called.append(p))
+            self.assertEqual(len(called), 1)
+            self.assertEqual(called[0].read_bytes(), payload)
+            self.assertEqual(u.status, "restarting")
+
+            # 3. cleanup_old_updates removes staged files safely.
+            updater.cleanup_old_updates(upd_dir)
+            self.assertEqual(list(upd_dir.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

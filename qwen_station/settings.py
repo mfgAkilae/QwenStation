@@ -32,7 +32,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MODEL_KEYS = ("api_host", "api_port", "api_key", "weights", "spec", "kv_cache", "slots",
               "main_first", "subagent_context", "vision", "fit_context", "extra_args", "extra_env")
 # Read all the time: a change applies at once.
-APP_KEYS = ("autostart", "close_action", "agents")
+APP_KEYS = ("autostart", "check_updates", "close_action", "agents")
 # The dashboard's own port: the running app keeps it until it is started again.
 RESTART_KEYS = ("station_port",)
 EDITABLE = MODEL_KEYS + APP_KEYS + RESTART_KEYS
@@ -53,6 +53,7 @@ KINDS = {
     "extra_args": str,
     "extra_env": str,
     "autostart": bool,
+    "check_updates": bool,
     "close_action": str,
     "agents": list,
 }

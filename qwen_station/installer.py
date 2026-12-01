@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
@@ -96,7 +97,14 @@ def install_app() -> Path:
     import winreg
     target = installed_exe()
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(sys.executable, target)
+    for attempt in range(25):
+        try:
+            shutil.copy2(sys.executable, target)
+            break
+        except PermissionError:
+            if attempt >= 24:
+                raise
+            time.sleep(0.2)
     _powershell(_SHORTCUTS, QS_TARGET=str(target), QS_START_LINK=str(start_menu_link()))
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
         for name, value in (

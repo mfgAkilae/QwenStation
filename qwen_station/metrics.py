@@ -1,6 +1,7 @@
-"""vLLM /metrics (Prometheus text format) -> live speed, per-request rows, spec-decode stats.
+"""q27 (/metrics + /ui/state) and vLLM (/metrics) -> live speed, per-request rows, spec-decode stats.
 
-No proxy sits in the request path: every number comes from counter deltas.
+No proxy sits in the request path: live speed comes from counter deltas and q27 per-request stats
+come directly from /ui/state.
 """
 
 from __future__ import annotations
@@ -62,8 +63,77 @@ COUNTER_KEYS = (
 )
 
 
-def extract(samples) -> dict:
-    """Flatten the vLLM metric families this tool uses. Missing families become 0."""
+def _q27_kv_usage(ui_state: dict | None) -> float:
+    """Active KV pool occupancy (0..1) from q27 /ui/state tick.cache."""
+    if not isinstance(ui_state, dict):
+        return 0.0
+    tick = ui_state.get("tick")
+    cache = tick.get("cache") if isinstance(tick, dict) else None
+    if not isinstance(cache, dict):
+        return 0.0
+    pool = float(cache.get("pool_pages") or 0)
+    if pool <= 0:
+        return 0.0
+    free = float(cache.get("free_pages") or 0)
+    ckpt = float(cache.get("checkpoint_only_pages") or 0)
+    active = max(0.0, pool - free - ckpt)
+    return min(1.0, active / pool)
+
+
+def extract_q27(samples, ui_state: dict | None = None) -> dict:
+    """Flatten q27 /metrics (and optional /ui/state JSON) into the shared snapshot shape."""
+    def number(*names: str) -> float:
+        return _total(samples, *names) or 0.0
+
+    finish = {key: value for key, value in _by_label(samples, "reason", "q27:requests_finished_total").items()}
+    prompt = number("q27:prompt_tokens_total")
+    cached = _total(samples, "q27:cached_tokens_total")
+    reusable = _total(samples, "q27:reusable_tokens_total")
+    prefix_queries = reusable if reusable is not None and reusable > 0 else prompt
+    prefix_hits = cached if cached is not None else 0.0
+    generation = number("q27:generation_tokens_total")
+    verify_calls = number("q27:spec_verify_calls_total")
+
+    snapshot: dict = {
+        "engine": "q27",
+        "running": number("q27:num_requests_running"),
+        "waiting": number("q27:num_requests_waiting"),
+        "kv_usage": _q27_kv_usage(ui_state),
+        "prompt_tokens": prompt,
+        "generation_tokens": generation,
+        "cached_tokens": cached,
+        "prefix_queries": prefix_queries,
+        "prefix_hits": prefix_hits,
+        "preemptions": number("q27:preemptions_total"),
+        "requests": sum(finish.values()),
+        "finish": finish,
+        "ttft_sum": 0.0,
+        "ttft_count": 0.0,
+        "e2e_sum": 0.0,
+        "e2e_count": 0.0,
+        "prefill_sum": 0.0,
+        "decode_sum": 0.0,
+        "queue_sum": 0.0,
+        "drafts": verify_calls,
+        "draft_tokens": 0.0,
+        "accepted_tokens": max(0.0, generation - verify_calls) if verify_calls > 0 else 0.0,
+        "accepted_per_pos": {},
+    }
+    if isinstance(ui_state, dict):
+        log_entries = ui_state.get("log")
+        if isinstance(log_entries, list):
+            snapshot["ui_done"] = [
+                entry for entry in log_entries
+                if isinstance(entry, dict) and entry.get("kind") == "done" and isinstance(entry.get("rec"), dict)
+            ]
+    return snapshot
+
+
+def extract(samples, ui_state: dict | None = None) -> dict:
+    """Flatten q27 or vLLM metric families this tool uses. Missing families become 0."""
+    if any(name.startswith("q27:") for name in samples):
+        return extract_q27(samples, ui_state=ui_state)
+
     finish = {key: value for key, value in _by_label(samples, "finished_reason", "vllm:request_success_total").items()}
     cached = _total(samples, "vllm:prompt_tokens_cached_total")
     if cached is None:
@@ -81,6 +151,7 @@ def extract(samples) -> dict:
         return _total(samples, *names) or 0.0
 
     return {
+        "engine": "vllm",
         "running": number("vllm:num_requests_running"),
         "waiting": number("vllm:num_requests_waiting"),
         "kv_usage": number("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"),
@@ -110,6 +181,25 @@ def _ratio(numerator: float, denominator: float) -> float | None:
     return numerator / denominator if denominator and denominator > 0 else None
 
 
+def _empty_q27_totals() -> dict:
+    return {
+        "requests": 0,
+        "prompt_tokens": 0,
+        "cached_tokens": 0,
+        "computed_tokens": 0,
+        "output_tokens": 0,
+        "ttft_sum": 0.0,
+        "ttft_count": 0,
+        "prefill_sum": 0.0,
+        "decode_sum": 0.0,
+        "e2e_sum": 0.0,
+        "e2e_count": 0,
+        "steps": 0,
+        "drafted": 0,
+        "draft_accepted": 0,
+    }
+
+
 class Tracker:
     """Turns successive snapshots into live rates and one row per finished request."""
 
@@ -124,18 +214,82 @@ class Tracker:
         self._activity = "idle"
         self._activity_since = time.time()
         self.latest: dict | None = None
+        self._q27_seen_n = 0
+        self._q27_totals = _empty_q27_totals()
 
     def reset(self) -> None:
         self._previous = None
         self._mark = None
         self._window.clear()
         self.latest = None
+        self._q27_seen_n = 0
+        self._q27_totals = _empty_q27_totals()
         self._set_activity("idle", time.time())
 
     def _set_activity(self, activity: str, now: float) -> None:
         if activity != self._activity:
             self._activity = activity
             self._activity_since = now
+
+    def _ingest_q27_done(self, entries: list[dict]) -> None:
+        """Turn q27 /ui/state 'done' log records into exact per-request rows and totals."""
+        for entry in entries:
+            n = int(entry.get("n") or 0)
+            if n <= self._q27_seen_n:
+                continue
+            self._q27_seen_n = n
+            rec = entry.get("rec") or {}
+            prompt = int(rec.get("prompt_tokens") or 0)
+            cached = int(rec.get("cached_tokens") or 0)
+            computed = int(rec.get("computed_tokens") or max(0, prompt - cached))
+            output = int(rec.get("completion_tokens") or 0)
+            ttft = rec.get("ttft")
+            prefill_s = float(rec.get("prefill_s") or 0.0)
+            decode_s = float(rec.get("decode_s") or 0.0)
+            total_s = float(rec.get("total") or 0.0)
+            if decode_s <= 0.0 and ttft is not None and total_s > float(ttft):
+                decode_s = total_s - float(ttft)
+            steps = int(rec.get("steps") or 0)
+            drafted = int(rec.get("drafted") or 0)
+            accepted = int(rec.get("draft_accepted") or 0)
+            reason = str(rec.get("reason") or "stop")
+            decode_tps = rec.get("decode_tps")
+            if decode_tps is None and decode_s > 0 and output > 0:
+                decode_tps = output / decode_s
+
+            self.request_seq += 1
+            self.requests.appendleft({
+                "seq": self.request_seq,
+                "t": round(float(entry.get("t") or time.time()), 3),
+                "count": 1,
+                "prompt_tokens": prompt,
+                "cached_tokens": cached,
+                "output_tokens": output,
+                "ttft_s": _round(float(ttft)) if ttft is not None else None,
+                "prefill_s": _round(prefill_s) if prefill_s > 0 else None,
+                "decode_s": _round(decode_s) if decode_s > 0 else None,
+                "e2e_s": _round(total_s) if total_s > 0 else None,
+                "decode_tps": _round(float(decode_tps), 1) if decode_tps is not None else None,
+                "accept_rate": _round(_ratio(accepted, drafted), 4),
+                "finish": {reason: 1},
+            })
+            acc = self._q27_totals
+            acc["requests"] += 1
+            acc["prompt_tokens"] += prompt
+            acc["cached_tokens"] += cached
+            acc["computed_tokens"] += computed
+            acc["output_tokens"] += output
+            if ttft is not None:
+                acc["ttft_sum"] += float(ttft)
+                acc["ttft_count"] += 1
+            acc["prefill_sum"] += prefill_s
+            acc["decode_sum"] += decode_s
+            if total_s > 0:
+                acc["e2e_sum"] += total_s
+                acc["e2e_count"] += 1
+            acc["steps"] += steps
+            acc["drafted"] += drafted
+            acc["draft_accepted"] += accepted
 
     def update(self, snapshot: dict, now: float | None = None) -> dict:
         now = time.time() if now is None else now
@@ -144,6 +298,8 @@ class Tracker:
                                         and snapshot[key] < previous[key] for key in COUNTER_KEYS):
             previous = None  # the server restarted: counters began again at zero
             self._window.clear()
+            self._q27_seen_n = 0
+            self._q27_totals = _empty_q27_totals()
         if previous is None or self._mark is None:
             self._mark = dict(snapshot)
         self._window.append((now, snapshot["generation_tokens"]))
@@ -160,7 +316,10 @@ class Tracker:
         else:
             self._set_activity("idle", now)
 
-        if previous is not None:
+        if snapshot.get("engine") == "q27" and "ui_done" in snapshot:
+            self._ingest_q27_done(snapshot["ui_done"])
+            self._mark = dict(snapshot)
+        elif previous is not None:
             finished = snapshot["requests"] - self._mark["requests"]
             if finished > 0:
                 self._record(snapshot, now, int(finished), aborted=False)
@@ -219,9 +378,31 @@ class Tracker:
         snapshot = self._previous
         if snapshot is None:
             return None
+        if snapshot.get("engine") == "q27" and self._q27_totals["requests"] > 0:
+            acc = self._q27_totals
+            accept_length = _round(_ratio(acc["output_tokens"], acc["steps"]), 2) if acc["steps"] else None
+            return {
+                "requests": max(int(snapshot["requests"]), acc["requests"]),
+                "prompt_tokens": max(int(snapshot["prompt_tokens"]), acc["prompt_tokens"]),
+                "generation_tokens": max(int(snapshot["generation_tokens"]), acc["output_tokens"]),
+                "preemptions": int(snapshot["preemptions"]),
+                "prefix_hit_rate": _round(_ratio(snapshot["prefix_hits"], snapshot["prefix_queries"]), 4),
+                "ttft_avg_s": _round(_ratio(acc["ttft_sum"], acc["ttft_count"])),
+                "accept_rate": _round(_ratio(acc["draft_accepted"], acc["drafted"]), 4),
+                "accept_length": accept_length,
+                "accept_per_pos": [],
+                "finish": {key: int(value) for key, value in snapshot.get("finish", {}).items()},
+                "averages": self._averages(),
+            }
         drafts = snapshot["drafts"]
         positions = snapshot.get("accepted_per_pos") or {}
         per_pos = [_round(_ratio(positions[index], drafts), 4) for index in sorted(positions)] if drafts else []
+        accept_length = None
+        if drafts:
+            if snapshot.get("engine") == "q27":
+                accept_length = _round(_ratio(snapshot["generation_tokens"], drafts), 2)
+            else:
+                accept_length = _round(1 + snapshot["accepted_tokens"] / drafts, 2)
         return {
             "requests": int(snapshot["requests"]),
             "prompt_tokens": int(snapshot["prompt_tokens"]),
@@ -230,18 +411,33 @@ class Tracker:
             "prefix_hit_rate": _round(_ratio(snapshot["prefix_hits"], snapshot["prefix_queries"]), 4),
             "ttft_avg_s": _round(_ratio(snapshot["ttft_sum"], snapshot["ttft_count"])),
             "accept_rate": _round(_ratio(snapshot["accepted_tokens"], snapshot["draft_tokens"]), 4),
-            # Every draft round emits one verified token plus the accepted draft tokens.
-            "accept_length": _round(1 + snapshot["accepted_tokens"] / drafts, 2) if drafts else None,
+            "accept_length": accept_length,
             "accept_per_pos": per_pos,
             "finish": {key: int(value) for key, value in snapshot.get("finish", {}).items()},
             "averages": self._averages(),
         }
 
     def _averages(self) -> dict | None:
-        """Means over the finished requests since the server started.
-
-        From the counters as they stood at the last finished request: while a request runs, its tokens are
-        already counted but its decode time is not, which would inflate the speed."""
+        """Means over the finished requests since the server started."""
+        if self._previous and self._previous.get("engine") == "q27" and self._q27_totals["requests"] > 0:
+            acc = self._q27_totals
+            requests = acc["requests"]
+            prompt, output, cached = acc["prompt_tokens"], acc["output_tokens"], acc["cached_tokens"]
+            read = acc["computed_tokens"]
+            prefill_tps = _ratio(read, acc["prefill_sum"]) if read > 0 else None
+            return {
+                "requests": requests,
+                "prompt_tokens": round(prompt / requests),
+                "output_tokens": round(output / requests),
+                "decode_tps": _round(_ratio(output, acc["decode_sum"]), 1),
+                "prefill_tps": _round(prefill_tps, 0),
+                "queue_s": None,
+                "request_s": _round(_ratio(acc["e2e_sum"], acc["e2e_count"]), 2),
+                "prompt_total": prompt,
+                "output_total": output,
+                "cached_total": cached,
+                "cache_saved_s": _round(cached / prefill_tps, 1) if cached and prefill_tps else None,
+            }
         done = self._mark
         if not done or not done["requests"]:
             return None
@@ -254,7 +450,6 @@ class Tracker:
             "requests": int(requests),
             "prompt_tokens": round(prompt / requests),
             "output_tokens": round(output / requests),
-            # Per request: with several slots the requests overlap, and their decode times add up.
             "decode_tps": _round(_ratio(output, done["decode_sum"]), 1),
             "prefill_tps": _round(prefill_tps, 0),
             "queue_s": _round(_ratio(done["queue_sum"], requests)),
@@ -262,7 +457,6 @@ class Tracker:
             "prompt_total": int(prompt),
             "output_total": int(output),
             "cached_total": int(cached) if cached is not None else None,
-            # How long reading the tokens that came from the cache would have taken at the measured speed.
             "cache_saved_s": _round(cached / prefill_tps, 1) if cached and prefill_tps else None,
         }
 

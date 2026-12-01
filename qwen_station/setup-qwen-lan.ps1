@@ -18,8 +18,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$FirewallName = 'Qwen38-vLLM-LAN-8000'
-$FirewallMarker = 'Managed by setup-qwen-lan.ps1; Qwen38 vLLM LAN TCP 8000'
+$FirewallName = 'Qwen38-q27-LAN-8000'
+$FirewallMarker = 'Managed by setup-qwen-lan.ps1; Qwen38 q27 LAN TCP 8000'
 $StatePath = Join-Path (Join-Path $PSScriptRoot 'logs') 'setup-qwen-lan.state.json'
 $AnyAddress = '0.0.0.0'
 

@@ -165,5 +165,84 @@ class TrackerTests(unittest.TestCase):
         self.assertIsNone(tracker.totals()["prefix_hit_rate"])
 
 
+class Q27MetricsTests(unittest.TestCase):
+    def q27_text(self, running=0, waiting=0, prompt=0, cached=0, reusable=0, gen=0, verify=0, preempt=0, stop=0):
+        return "\n".join([
+            f"q27:num_requests_running {running}",
+            f"q27:num_requests_waiting {waiting}",
+            f"q27:prompt_tokens_total {prompt}",
+            f"q27:cached_tokens_total {cached}",
+            f"q27:reusable_tokens_total {reusable}",
+            f"q27:generation_tokens_total {gen}",
+            f"q27:spec_verify_calls_total {verify}",
+            f"q27:preemptions_total {preempt}",
+            f'q27:requests_finished_total{{reason="stop"}} {stop}',
+        ]) + "\n"
+
+    def test_q27_extract_and_ui_state_populate_kv_rows_and_averages(self):
+        tracker = metrics.Tracker()
+        ui_busy = {
+            "tick": {"cache": {"pool_pages": 1000, "free_pages": 400, "checkpoint_only_pages": 100}},
+            "log": [],
+        }
+        snap1 = metrics.extract(metrics.parse_prometheus(self.q27_text(running=1, prompt=10000, gen=500)), ui_state=ui_busy)
+        live1 = tracker.update(snap1, now=100.0)
+        self.assertEqual(live1["kv"], 0.5)  # (1000 - 400 - 100) / 1000
+        self.assertEqual(live1["activity"], "prefill")
+
+        ui_done = {
+            "tick": {"cache": {"pool_pages": 1000, "free_pages": 800, "checkpoint_only_pages": 200}},
+            "log": [
+                {"n": 1, "t": 102.0, "kind": "done", "rec": {
+                    "prompt_tokens": 10000, "cached_tokens": 6000, "computed_tokens": 4000,
+                    "completion_tokens": 1000, "ttft": 0.4, "prefill_s": 0.35, "decode_s": 2.0,
+                    "total": 2.4, "steps": 125, "drafted": 1250, "draft_accepted": 875,
+                    "reason": "stop", "decode_tps": 500.0, "accept": 8.0,
+                }},
+            ],
+        }
+        snap2 = metrics.extract(
+            metrics.parse_prometheus(self.q27_text(running=0, prompt=10000, cached=6000, reusable=10000,
+                                                   gen=1000, verify=125, stop=1)),
+            ui_state=ui_done,
+        )
+        live2 = tracker.update(snap2, now=102.0)
+        self.assertEqual(live2["kv"], 0.0)
+        self.assertEqual(len(tracker.requests), 1)
+        row = tracker.requests[0]
+        self.assertEqual((row["prompt_tokens"], row["cached_tokens"], row["output_tokens"]), (10000, 6000, 1000))
+        self.assertEqual((row["decode_tps"], row["accept_rate"], row["ttft_s"]), (500.0, 0.7, 0.4))
+        self.assertEqual(row["finish"], {"stop": 1})
+        # Polling the same /ui/state log entry again must not duplicate the row.
+        tracker.update(snap2, now=103.0)
+        self.assertEqual(len(tracker.requests), 1)
+
+        totals = tracker.totals()
+        self.assertEqual((totals["accept_length"], totals["accept_rate"], totals["prefix_hit_rate"]), (8.0, 0.7, 0.6))
+        self.assertEqual(totals["averages"]["decode_tps"], 500.0)
+        self.assertEqual(totals["averages"]["requests"], 1)
+
+        # Short requests finishing inside a single quantum report decode_s=0; fallback to total - ttft.
+        ui_short = {
+            "tick": {"cache": {"pool_pages": 1000, "free_pages": 900, "checkpoint_only_pages": 100}},
+            "log": [
+                {"n": 2, "t": 104.0, "kind": "done", "rec": {
+                    "prompt_tokens": 100, "cached_tokens": 0, "computed_tokens": 100,
+                    "completion_tokens": 50, "ttft": 0.05, "prefill_s": 0.04, "decode_s": 0.0,
+                    "total": 0.15, "steps": 6, "drafted": 60, "draft_accepted": 44,
+                    "reason": "stop", "decode_tps": 490.0, "accept": 8.33,
+                }},
+            ],
+        }
+        snap3 = metrics.extract(
+            metrics.parse_prometheus(self.q27_text(running=0, prompt=10100, cached=6000, reusable=10100,
+                                                   gen=1050, verify=131, stop=2)),
+            ui_state=ui_short,
+        )
+        tracker.update(snap3, now=104.0)
+        self.assertEqual(tracker.requests[0]["decode_s"], 0.1)
+        self.assertEqual(tracker.totals()["averages"]["decode_tps"], 500.0)  # 1050 / 2.1 s
+
+
 if __name__ == "__main__":
     unittest.main()

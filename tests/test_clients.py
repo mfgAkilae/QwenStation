@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 from qwen_station import clients
-from qwen_station.config import windows_to_wsl_path
 
 URL = "http://127.0.0.1:8000/v1"
 
@@ -75,13 +74,16 @@ class ClientRegistrationTests(unittest.TestCase):
         self.register(context=98304, max_seqs=2)
         model = json.loads(self.opencode.read_text(encoding="utf-8"))["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]
         self.assertEqual(model["limit"], {"context": 98304, "output": 16000})
-        self.assertTrue(model["name"].endswith("98K (RTX 5090) - 2 slots"))
+        self.assertTrue(model["name"].endswith("98K (q27 RTX 5090) - 2 slots"))
 
-    def test_variant_shows_in_the_model_name(self):
-        clients.register_all(URL, 81920, 1, opencode_file=self.opencode, pi_file=self.pi, variant="Unsloth NVFP4")
+    def test_variant_and_spec_show_in_the_model_name(self):
+        clients.register_all(URL, 262144, 1, opencode_file=self.opencode, pi_file=self.pi,
+                             variant="gdnfp4", kv_cache="fp8", spec="dflash2")
         name = json.loads(self.opencode.read_text(encoding="utf-8"))["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]["name"]
-        self.assertEqual(name, "Qwen3.8 27B Unsloth NVFP4 - FP8 KV - DFlash2 - 81K (RTX 5090)")
-        self.assertEqual(clients.model_name(262144, 1), "Qwen3.8 27B - FP8 KV - DFlash2 - 262K (RTX 5090)")
+        self.assertEqual(name, "Qwen3.8 27B gdnfp4 - FP8 KV - DFlash2 - 262K (q27 RTX 5090)")
+        self.assertEqual(clients.model_name(262144, 1), "Qwen3.8 27B - NVFP4 KV - DSpine - 262K (q27 RTX 5090)")
+        self.assertEqual(clients.model_name(131072, 4, spec="none"),
+                         "Qwen3.8 27B - NVFP4 KV - no spec - 131K (q27 RTX 5090) - 4 slots")
 
     def test_dry_run_reports_without_writing(self):
         result = self.register(dry_run=True)
@@ -279,51 +281,11 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in files], written)  # nothing removed, nothing changed
         self.assertEqual(list(result), list(clients.AGENT_IDS))
 
-    @unittest.skipUnless(yaml, "PyYAML is not installed")
-    def test_main_session_first_adds_a_subagent_model_that_then_stays(self):
-        sub = "qwen38-gittensor-dflash-subagent"
-
-        def contexts():
-            opencode = json.loads(self.opencode.read_text(encoding="utf-8"))["provider"]["vllm"]["models"]
-            pi = json.loads(self.pi.read_text(encoding="utf-8"))["providers"]["vllm"]["models"]
-            copilot = json.loads((self.vscode / "chatLanguageModels.json").read_text(encoding="utf-8"))[0]["models"]
-            deepseek = self.provider()["qwen-station"]["models"]
-            return {
-                "opencode": {key: entry["limit"]["context"] for key, entry in opencode.items()},
-                "pi": {entry["id"]: entry["contextWindow"] for entry in pi},
-                "copilot": {entry["id"]: entry["contextWindow"] for entry in copilot},
-                "deepseek": {entry["id"]: entry["contextWindow"] for entry in deepseek},
-            }
-
-        # Off and never on: no second model in any agent.
-        self.register()
-        for agent, models in contexts().items():
-            self.assertEqual(models, {clients.MODEL_ID: 196608}, agent)
-        # On: the subagent model with its own context, the main model as it was.
-        result = self.register(subagent=98304)
-        self.assertTrue(all(result[agent]["status"] == "ok" for agent in ("opencode", "pi", "deepseek", "copilot")))
-        for agent, models in contexts().items():
-            self.assertEqual(models, {clients.MODEL_ID: 196608, sub: 98304}, agent)
-        pi = json.loads(self.pi.read_text(encoding="utf-8"))["providers"]["vllm"]["models"]
-        self.assertEqual(pi[1]["name"], "Qwen3.8 27B subagent - FP8 KV - DFlash2 - 98K (RTX 5090)")
-        self.assertEqual(pi[1]["thinkingLevelMap"], pi[0]["thinkingLevelMap"])  # everything else as the main model
-        # Off again: the entry stays, since a subagent setting may name it, and is the same model again.
-        self.register()
-        for agent, models in contexts().items():
-            self.assertEqual(models, {clients.MODEL_ID: 196608, sub: 196608}, agent)
-        self.assertEqual(self.register(dry_run=True)["opencode"]["status"], "ok")  # and that is stable
-
     def test_the_default_paths_are_not_the_real_home(self):
         # tests/isolation.py moved every home folder; a forgotten path in a test lands there.
         from tests import isolation
         for path in (clients.opencode_path(), clients.pi_path(), clients.deepseek_path(), clients.t3_home()):
             self.assertTrue(str(path).startswith(isolation.HOME), path)
-
-
-class PathTests(unittest.TestCase):
-    def test_windows_to_wsl_path(self):
-        self.assertEqual(windows_to_wsl_path(r"D:\qwen-engine"), "/mnt/d/qwen-engine")
-        self.assertEqual(windows_to_wsl_path("C:/x/"), "/mnt/c/x")
 
 
 if __name__ == "__main__":

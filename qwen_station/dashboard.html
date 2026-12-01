@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Qwen Station</title>
+<title>Qwen Station q27</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1f26'/%3E%3Cpath d='M6 21l6-9 5 6 4-5 5 8' fill='none' stroke='%235cc8d6' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
 :root {
@@ -309,7 +309,7 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
   <header class="top">
     <div class="ident">
       <h1 id="title">Qwen3.8 27B</h1>
-      <p id="subtitle">NVFP4, NVFP4 KV, DFlash2 on the RTX 5090</p>
+      <p id="subtitle">NVFP4, NVFP4 KV, DSpine (q27 0.8.1) on the RTX 5090</p>
     </div>
     <div class="status" id="status" data-tone="off" role="status" aria-live="polite">
       <svg aria-hidden="true"><use id="statusIcon" href="#i-off"/></svg>
@@ -363,20 +363,19 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
 
     <section class="panel" aria-label="Recent requests">
       <h2>Recent requests</h2>
-      <p class="hint">Derived from the server counters, one row per completed request.</p>
+      <p class="hint">Completed requests reported by the q27 engine.</p>
       <div class="tablewrap" id="requests"></div>
     </section>
 
     <section class="panel" aria-label="Draft acceptance">
-      <h2>Draft acceptance by position</h2>
-      <p class="hint">Share of rounds in which the DFlash2 drafter&#39;s n-th token was accepted.</p>
+      <h2>Speculative decoding</h2>
+      <p class="hint">Draft acceptance statistics from the active drafter (DSpine / DFlash2).</p>
       <div class="chart bars" id="posChart"></div>
     </section>
 
     <section class="panel" aria-label="Connect">
       <h2>Use it in your coding agents</h2>
       <div class="clients" id="clients"></div>
-      <p class="hint" id="subagentHint" hidden></p>
       <p class="hint">Reasoning: <code>low</code>, <code>medium</code> or <code>xhigh</code>; this checkpoint knows no other levels. Which agents get the model: Settings, Coding agents.</p>
     </section>
 
@@ -441,46 +440,38 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
 
     <div class="sheet-pane" role="tabpanel" id="pane-model" data-pane="model" aria-labelledby="tab-model" hidden>
       <h3>Model</h3>
-      <p class="lead">How the model starts. The preset, with the context size, is in the header of the window.</p>
+      <p class="lead">How the native q27 engine starts. The context preset is in the header of the window.</p>
       <div class="rows first">
-        <div class="row" data-key="draft_tokens">
-          <div><label for="draftTokens">Draft tokens per round</label><small>7 is what the drafter was trained for. More makes reasoning faster; each extra token costs about 10,000 tokens of context with NVFP4, 5,400 with FP8.</small></div>
-          <input class="short" id="draftTokens" type="number" inputmode="numeric">
+        <div class="row" data-key="weights">
+          <div><label for="weights">Model weights</label><small>Gittensor NVFP4 (default, 18 GB, reused automatically from Qwen Station 2.x if present) or mkyt gdnfp4 (19.2 GB, GPTQ NVFP4 GDN + FP8 attention). Switching to an undownloaded checkpoint prompts Setup to fetch it.</small></div>
+          <select id="weights"><option value="gittensor">Gittensor NVFP4</option><option value="gdnfp4">mkyt gdnfp4</option></select>
+          <p class="err" hidden></p>
+        </div>
+        <div class="row" data-key="spec">
+          <div><label for="spec">Speculative decoding</label><small>DSpine Block 16 (default, adaptive 4–16 token blocks, fastest for code &amp; JSON), DFlash2 Block 8 (4.1 GB download), or Off.</small></div>
+          <select id="spec"><option value="dspine">DSpine Block 16</option><option value="dflash2">DFlash2 Block 8</option><option value="none">Off</option></select>
           <p class="err" hidden></p>
         </div>
         <div class="row" data-key="kv_cache">
-          <div><label for="kvCache">KV cache</label><small>NVFP4 stores keys and values in 4 bit and holds about 1.8 times the context of FP8 in the same VRAM, at the same speed. FP8 is the format of Qwen Station 1.x.</small></div>
+          <div><label for="kvCache">KV cache</label><small>NVFP4 stores keys and values in 4 bit (~58K tokens/GiB, fits 262K comfortably in ~22 GiB free VRAM). FP8 uses 8 bit (~33K tokens/GiB).</small></div>
           <select id="kvCache"><option value="nvfp4">NVFP4</option><option value="fp8">FP8</option></select>
           <p class="err" hidden></p>
         </div>
         <div class="row" data-key="slots">
-          <div><label for="slots">Requests at the same time</label><small>The slots share the KV cache. A slot costs nothing; every request that runs takes about 1.6 GiB of it for its own state (the room of 94,000 tokens with NVFP4, 52,000 with FP8), plus its text. With more than one slot the cache gets all the VRAM the model leaves. A request that does not fit waits.</small></div>
+          <div><label for="slots">Requests at the same time</label><small>Up to 8 batched request lanes sharing the KV pool. Waiting requests start as soon as the KV pool has room.</small></div>
           <input class="short" id="slots" type="number" inputmode="numeric">
           <p class="err" hidden></p>
         </div>
-        <div class="row" data-key="main_first">
-          <div><label for="mainFirst">Main session first</label><small>For a coding agent that hands work to subagents. The main session always has room for the full context and is served first. Subagents use the model <code>qwen38-gittensor-dflash-subagent</code>: it is the same model, with the context that is left beside the main session, and its requests pause while the main session needs the room. Needs at least 2 slots.</small><small class="state" id="mainFirstNow" hidden></small></div>
-          <input class="switch" id="mainFirst" type="checkbox" role="switch">
-        </div>
-        <div class="row" data-key="ram_cache_gib">
-          <div><label for="ramCache">Sessions kept in RAM, in GiB</label><small>0 is off. A large session that another one pushed out of the GPU then comes back from RAM in about a second instead of being read again, which takes up to half a minute. About 3.5 GiB per 100,000 tokens. The RAM is taken when the model starts.</small></div>
-          <input class="short" id="ramCache" type="number" inputmode="numeric">
-          <p class="err" hidden></p>
-        </div>
         <div class="row">
-          <div><label for="vision">Vision</label><small>The model reads images in requests, up to 4 per request. The image encoder needs up to 1.7 GiB of VRAM, so the context gets one or two steps of 32,768 tokens smaller.</small></div>
+          <div><label for="vision">Vision</label><small>Image &amp; video inputs via q27's host-streamed vision tower (<code>VISION=host</code>): uses ~1 GB host RAM and 0 GiB VRAM, so it costs no context.</small></div>
           <input class="switch" id="vision" type="checkbox" role="switch">
         </div>
         <div class="row">
-          <div><label for="opencodeAdapter">OpenCode adapter (test)</label><small>Also serves a LoRA adapter that Hugging Face trained with reinforcement learning for the OpenCode coding agent, as the model <code>qwen38-gittensor-dflash-opencode</code>, always without thinking. OpenCode and T3 Code list it next to the model. It was trained on the full-precision model; on this NVFP4 build its quality is not measured. It takes 0.6 GiB of VRAM and a 660 MB download at the first start, and it slows decoding: about 29 % for its own requests, about 11 % for the others.</small></div>
-          <input class="switch" id="opencodeAdapter" type="checkbox" role="switch">
-        </div>
-        <div class="row">
-          <div><label for="fitContext">Fit the context to the free VRAM</label><small>When other programs hold VRAM, the model starts with a smaller context instead of not at all.</small></div>
+          <div><label for="fitContext">Fit the context to the free VRAM</label><small>Lets q27 automatically lower max context when other GPU programs hold VRAM (<code>MAX_TOKENS_FIT=1</code>).</small></div>
           <input class="switch" id="fitContext" type="checkbox" role="switch">
         </div>
         <div class="row">
-          <div><label for="autostart">Start the model with the app</label><small>Loads the model as soon as Qwen Station opens.</small></div>
+          <div><label for="autostart">Start the model with the app</label><small>Loads the model as soon as Qwen Station q27 opens.</small></div>
           <input class="switch" id="autostart" type="checkbox" role="switch">
         </div>
       </div>
@@ -516,16 +507,16 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
 
     <div class="sheet-pane" role="tabpanel" id="pane-lab" data-pane="lab" aria-labelledby="tab-lab" hidden>
       <h3>Experiments</h3>
-      <p class="lead">Passed to the server as they are. Leave both empty unless you are testing something.</p>
+      <p class="lead">Passed to the native q27 server as they are. Leave both empty unless you are testing something.</p>
       <div class="rows first">
         <div class="row wide" data-key="extra_args">
-          <div><label for="extraArgs">Extra arguments for <code>vllm serve</code></label></div>
+          <div><label for="extraArgs">Extra arguments for <code>q27 server.py</code></label></div>
           <div class="line"><input id="extraArgs" type="text" spellcheck="false" autocomplete="off"></div>
           <p class="err" hidden></p>
         </div>
         <div class="row wide" data-key="extra_env">
-          <div><label for="extraEnv">Extra environment for the start script</label></div>
-          <div class="line"><input id="extraEnv" type="text" spellcheck="false" autocomplete="off" placeholder="KEY=VALUE KEY2=VALUE2"></div>
+          <div><label for="extraEnv">Extra environment for <code>q27</code></label></div>
+          <div class="line"><input id="extraEnv" type="text" spellcheck="false" autocomplete="off" placeholder="Q27_ACT_A4X2=decode STATE_HOST_CACHE=4"></div>
           <p class="err" hidden></p>
         </div>
       </div>
@@ -639,16 +630,9 @@ function render() {
     detail = (s.external ? "started externally, " : "") + `for ${duration(s.now - s.ready_at)}`;
   } else if (s.state === "starting") detail = `for ${duration(s.now - s.started_at)}`;
   setStatus(tone, iconName, label, detail);
-  document.title = `${label} · Qwen Station`;
+  document.title = `${label} · Qwen Station q27`;
   $("title").textContent = s.model.title;
-  const preset = s.presets[s.preset];
-  const build = s.facts.vllm_version ? `, vLLM ${s.facts.vllm_version}` : "";
-  const ram = s.model.ram_cache_gib ? `, ${nf0.format(s.model.ram_cache_gib)} GiB of RAM for sessions` : "";
-  const first = s.model.subagent_context ? ", main session first" : "";
-  $("subtitle").textContent = `${s.model.subtitle} on the RTX 5090, ${nf0.format(s.model.context)} tokens of context, ${s.model.max_seqs === 1 ? "1 slot" : s.model.max_seqs + " slots"}${first}${ram}${build}`;
-  $("subagentHint").hidden = !s.model.subagent_context;
-  $("subagentHint").innerHTML = s.model.subagent_context ? `Subagents: the model <code>${esc(s.model.subagent_id)}</code>, `
-    + `up to ${nf0.format(s.model.subagent_context)} tokens. The main session on <code>${esc(s.api.model)}</code> goes first.` : "";
+  $("subtitle").textContent = `${s.model.subtitle} on the RTX 5090, ${nf0.format(s.model.context)} tokens of context, ${s.model.max_seqs === 1 ? "1 slot" : s.model.max_seqs + " slots"}`;
   $("baseUrl").textContent = s.api.base_url;
   $("modelId").textContent = s.api.model;
   $("mockTag").hidden = !s.station.mock;
@@ -726,7 +710,7 @@ function renderSpeed(s) {
   else if (live) {
     const since = duration(s.now - live.activity_since);
     if (live.activity === "decode") { title = "Decode running"; text = `for ${since}` + (live.waiting ? `, ${live.waiting} in the queue` : ""); }
-    else if (live.activity === "prefill") { title = "Prefill running"; text = `for ${since}. A cold prompt with more than 200K tokens takes 80 to 110 s.`; }
+    else if (live.activity === "prefill") { title = "Prefill running"; text = `for ${since}. A cold 129K prompt takes about 15 s on q27.`; }
     else text = `for ${since}`;
   }
   $("actTitle").textContent = title;
@@ -740,11 +724,9 @@ function renderLadder(s) {
   const elapsed = s.now - s.started_at;
   const typical = s.phases.reduce((sum, phase) => sum + phase.typical, 0);
   $("elapsed").textContent = duration(elapsed);
-  $("eta").textContent = s.setup && s.setup.fresh && !store.requests.length
-    ? "First start after setup: vLLM builds some GPU kernels once. This takes two to three minutes. Later starts take about one."
-    : elapsed <= typical * 1.4
-    ? `Model loading, this usually takes about ${Math.round(typical / 60)} minutes`
-    : "Taking longer than usual. After the cache paths change, vLLM recompiles the kernels.";
+  $("eta").textContent = elapsed <= typical * 2.5
+    ? "Loading native q27 engine and weights (typically 10–30 s, no kernel JIT compilation)"
+    : "Still loading weights from disk (cold SSD read or large checkpoint).";
   let done = 0;
   $("steps").innerHTML = s.phases.map((phase) => {
     let time = "";
@@ -764,30 +746,31 @@ function renderNotice(s) {
   let html = "";
   const checks = (s.preflight || []).map((c) => `<li class="${c.ok ? "ok" : "no"}">${icon(c.ok ? "check" : "x")}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`).join("");
   const setup = s.setup || {};
-  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Qwen Station checks whether the engine and the model are set up.</p>`;
-  else if (setup.state === "restart") {
-    html = `<h2>Windows needs to restart once</h2>
-      <p>WSL is installed but only becomes active after a restart. Qwen Station then opens by itself and sets up the rest. Save open work in other programs first.</p>
-      <div class="actions"><button class="btn primary" data-act="setup-restart">Restart now</button>
-        <button class="btn" data-act="setup-check">Check again without restarting</button></div>`;
-  } else if (setup.state === "needed") {
-    const update = setup.reason === "update", linux = setup.platform === "linux";
+  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Qwen Station q27 checks whether the native engine and model weights are set up.</p>`;
+  else if (setup.state === "needed") {
+    const update = setup.reason === "update", models = setup.reason === "models", linux = setup.platform === "linux";
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
-    html = `<h2>${update ? "Update the engine" : "Set up Qwen Station"}</h2>
-      <p>${update ? "This version ships a newer engine. Existing parts stay. Only changed parts are downloaded."
-        : linux ? "The app sets up everything by itself in one folder: Python, vLLM and the model. Nothing is installed system-wide, except a compiler if your system has none."
-        : "The app sets up everything by itself: its own Linux environment in WSL, vLLM and the model. It changes nothing on your existing system."}</p>
-      <ul class="facts"><li><b>Download:</b> about 30 GB, 20 GB of it for the model</li>
-        <li><b>Disk space:</b> about ${linux ? 28 : 32} GB, at least ${setup.min_free_gb} GB free</li>
-        <li><b>Duration:</b> 8 to 60 minutes, depending on your connection. If interrupted, setup resumes from there later.</li></ul>
+    const title = models ? "Download selected weights" : update ? "Update the q27 engine" : "Set up Qwen Station q27";
+    const intro = models
+      ? "The selected weight or drafter profile is not downloaded yet. Existing files stay untouched."
+      : update
+      ? "This version ships a newer q27 engine. Existing model weights stay untouched."
+      : linux
+      ? "Runs natively on Linux — no Docker, no compiler, and no root rights. The q27 CUDA engine is bundled; setup only prepares the model and DSpine drafter (reusing existing local Gittensor weights automatically)."
+      : "Runs natively on Windows — no WSL, no Docker, and no restart. The q27 CUDA engine is bundled; setup unpacks it and prepares the model and DSpine drafter (reusing existing local Gittensor weights automatically).";
+    html = `<h2>${title}</h2>
+      <p>${intro}</p>
+      <ul class="facts"><li><b>Download:</b> up to ~22 GB (~18 GB model + ~4 GB DSpine drafter; skipped when local weights exist)</li>
+        <li><b>Disk space:</b> ~22 GB total, at least ${setup.min_free_gb} GB free</li>
+        <li><b>Resumable:</b> downloads verify SHA256 and continue where they stopped if interrupted.</li></ul>
       <ul>${needs}</ul>
-      <div class="field"><label for="setupLocation">Folder for the engine and the model</label>
-        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update ? " disabled" : ""}>
-        <small>${linux ? "Use the same folder on retry. It keeps models in models/ and downloaded packages in cache/uv/." : `A fast SSD works best. In WSL, the Linux environment is named “${esc(setup.distro)}”.`}</small></div>
+      <div class="field"><label for="setupLocation">Folder for the engine and models</label>
+        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}>
+        <small>${linux ? "Models are stored in models/ inside this folder. Separate from Qwen Station 2.x (vLLM)." : "A fast local SSD works best. Separate from Qwen Station 2.x (vLLM)."}</small></div>
       <p class="setup-error" id="setupStartError" role="alert" style="margin:12px 0 0" hidden></p>
-      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${update ? "Update" : "Set up"}</button>
+      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${models ? "Download" : update ? "Update" : "Set up"}</button>
         ${blocked ? `<button class="btn" data-act="setup-check">Check again</button>` : ""}</div>`;
   } else if (s.state === "preflight") html = `<h2>Checking requirements</h2><p>Installation, port and free VRAM.</p>`;
   else if (s.state === "stopping") html = `<h2>Stopping the model</h2><p>The server shuts down and frees the VRAM.</p>`;
@@ -803,7 +786,7 @@ function renderNotice(s) {
     html = `<h2>${esc(error.title)}</h2><p>${esc(error.detail)}</p>` + (error.raw ? `<pre>${esc(error.raw)}</pre>` : "")
       + `<p>The full output is in the server log below.</p><div class="actions"><button class="btn primary" data-act="start">Restart</button></div>`;
   } else {
-    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a preset above and start. Loading takes about one minute.</p>
+    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a context preset above and start. Native q27 loads in about 15 to 30 seconds.</p>
       <div class="actions"><button class="btn primary" data-act="start">Start</button></div>`;
   }
   const notice = $("notice");
@@ -894,7 +877,7 @@ function renderTiles(s) {
   tile("tileCache", t.prefix_hit_rate == null ? null : nf0.format(t.prefix_hit_rate * 100), "%", "of prompt tokens came from the cache");
   tile("tileDraft", t.accept_length == null ? null : nf1.format(t.accept_length), "",
     t.accept_rate == null ? "" : `${nf0.format(t.accept_rate * 100)}% of draft tokens accepted`);
-  tile("tilePre", nf0.format(t.preemptions), "", t.preemptions ? "Slows decoding down silently. Check the prefill threshold of 2048." : "none, as it should be", t.preemptions ? "warn" : "");
+  tile("tilePre", nf0.format(t.preemptions), "", t.preemptions ? "Active requests exceeded the KV pool and were suspended to the prefix cache." : "none, as it should be", t.preemptions ? "warn" : "");
 }
 
 function median(values) {
@@ -959,15 +942,26 @@ function renderRequests(s) {
 
 function renderPositions(s) {
   const rates = s.totals && s.totals.accept_per_pos ? s.totals.accept_per_pos : [];
-  barChart($("posChart"), rates);
+  const el = $("posChart");
+  if (!rates.length && s.totals && s.totals.accept_length != null) {
+    const rate = s.totals.accept_rate != null ? `${nf0.format(s.totals.accept_rate * 100)}% draft tokens accepted` : "";
+    const sig = `q27:${s.totals.accept_length}:${rate}`;
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      el.innerHTML = `<p class="empty">Mean <b>${esc(nf1.format(s.totals.accept_length))} tokens/step</b>`
+        + (rate ? ` (${esc(rate)})` : "") + ` across adaptive speculative blocks.</p>`;
+    }
+    return;
+  }
+  barChart(el, rates);
 }
 
 // How to pick the model in each agent once it is entered. Plain text with code tags, no user data.
 const AGENT_HOW = {
   t3code: "Choose OpenCode or Pi as the provider, then the model <code>vllm/qwen38-gittensor-dflash</code>.",
-  opencode: "Pick <code>vLLM RTX 5090</code> in the model list (<code>/models</code>).",
+  opencode: "Pick <code>Qwen Station q27 RTX 5090</code> in the model list (<code>/models</code>).",
   pi: "<code>/model</code>, then <code>vllm/qwen38-gittensor-dflash</code>.",
-  deepseek: "Pick <code>vLLM RTX 5090</code> in the model selector.",
+  deepseek: "Pick <code>Qwen Station q27 RTX 5090</code> in the model selector.",
   copilot: "In the chat's model picker, under <code>Qwen Station</code>.",
 };
 // What each agent gets, for the settings.
@@ -1242,28 +1236,23 @@ function updateSettings() {
   $("keyClear").hidden = keyDraft === undefined && !hint;
   $("keyFresh").hidden = !keyDraft;
   $("keyValue").textContent = keyDraft || "";
-  // On Linux a server bound to one address does not answer on 127.0.0.1.
-  const own = settingsData.mode === "native" && reach === "one" && host ? host : LOCAL;
+  // Native server bound to one address listens only on that address.
+  const own = reach === "one" && host ? host : LOCAL;
   const other = reach === "all" ? settingsData.primary : reach === "one" ? host : "";
   const url = (address) => `<code>http://${esc(address)}:${esc(port)}/v1</code>`;
   $("connectList").innerHTML = `<dt>On this computer</dt><dd>${url(own)}</dd>`
     + (other ? `<dt>On other devices</dt><dd>${url(other)}</dd>` : "")
     + `<dt>API key</dt><dd>${keyDraft ? `<code>${esc(keyDraft)}</code>` : key ? `The key you copied when it was generated (<code>${esc(hint)}</code>)`
       : "None. A client that insists on one takes <code>local</code>."}</dd>`
-    + `<dt>Model</dt><dd><code>${esc(settingsData.model)}</code></dd>`
-    + ($("mainFirst").checked && Number($("slots").value) > 1 ? `<dt>Subagents</dt><dd><code>${esc(settingsData.subagent_model)}</code></dd>` : "");
+    + `<dt>Model</dt><dd><code>${esc(settingsData.model)}</code></dd>`;
   $("sumApi").textContent = (reach === "local" ? "This computer only" : reach === "all" ? "All networks" : host || "One address")
     + (key ? ", with key" : shared ? ", no key" : "");
   const several = Number($("slots").value) > 1;
-  $("mainFirst").disabled = !several;
-  const model = store.state && store.state.model;
-  const now = model && model.subagent_context && $("mainFirst").checked && several;
-  $("mainFirstNow").hidden = !now;
-  $("mainFirstNow").textContent = now ? `Now: ${nf0.format(model.context)} tokens for the main session, ${nf0.format(model.subagent_context)} for subagents.`
-    + (model.subagent_fits ? "" : " While the main session uses most of its context, subagents wait.") : "";
-  $("sumModel").textContent = `${$("kvCache").value === "fp8" ? "FP8" : "NVFP4"} KV, ${$("draftTokens").value} draft tokens` + (several ? `, ${$("slots").value} slots` : "")
-    + (several && $("mainFirst").checked ? ", main session first" : "")
-    + ($("vision").checked ? ", vision" : "") + ($("opencodeAdapter").checked ? ", OpenCode adapter" : "") + ($("ramCache").value > 0 ? `, ${$("ramCache").value} GiB RAM` : "")
+  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", none: "no spec" }[$("spec").value] || $("spec").value;
+  const wtLabel = $("weights").value === "gdnfp4" ? "gdnfp4" : "NVFP4";
+  $("sumModel").textContent = `${wtLabel}, ${$("kvCache").value === "fp8" ? "FP8" : "NVFP4"} KV, ${specLabel}`
+    + (several ? `, ${$("slots").value} slots` : "")
+    + ($("vision").checked ? ", vision" : "")
     + ($("autostart").checked ? ", starts with the app" : "");
   $("sumApp").textContent = radio("closeAction") === "keep" ? "Closing keeps the model" : "Closing stops the model";
   const on = chosenAgents(), all = settingsData.agents;
@@ -1315,18 +1304,14 @@ function fillSettings(data) {
   $("apiPort").value = v.api_port;
   keyDraft = undefined;
   $("stationPort").value = v.station_port;
-  $("draftTokens").value = v.draft_tokens;
-  [$("draftTokens").min, $("draftTokens").max] = data.limits.draft_tokens;
+  $("weights").value = v.weights;
+  $("spec").value = v.spec;
   $("slots").value = v.slots;
   $("kvCache").value = v.kv_cache;
-  $("ramCache").value = v.ram_cache_gib;
-  [$("ramCache").min, $("ramCache").max] = data.limits.ram_cache_gib;
   [$("slots").min, $("slots").max] = data.limits.slots;
   for (const id of ["apiPort", "stationPort"]) [$(id).min, $(id).max] = data.limits.port;
   $("fitContext").checked = v.fit_context;
-  $("mainFirst").checked = v.main_first;
   $("vision").checked = v.vision;
-  $("opencodeAdapter").checked = v.opencode_adapter;
   $("autostart").checked = v.autostart;
   $("agentRows").innerHTML = data.agents.map((agent) => {
     const state = (data.clients || {})[agent.id];
@@ -1354,10 +1339,11 @@ async function openSettings() {
 }
 async function saveSettings() {
   const whole = (id) => /^\d+$/.test($(id).value.trim()) ? Number($(id).value) : null;
-  const numbers = { api_port: whole("apiPort"), station_port: whole("stationPort"), draft_tokens: whole("draftTokens"), slots: whole("slots"), ram_cache_gib: whole("ramCache") };
+  const numbers = { api_port: whole("apiPort"), station_port: whole("stationPort"), slots: whole("slots") };
   for (const [key, value] of Object.entries(numbers)) if (value === null) { settingsError(key, "Enter a whole number."); return; }
-  const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }), fit_context: $("fitContext").checked, kv_cache: $("kvCache").value, vision: $("vision").checked,
-    opencode_adapter: $("opencodeAdapter").checked, main_first: $("mainFirst").checked,
+  const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
+    weights: $("weights").value, spec: $("spec").value, kv_cache: $("kvCache").value,
+    fit_context: $("fitContext").checked, vision: $("vision").checked,
     autostart: $("autostart").checked, agents: chosenAgents(), close_action: radio("closeAction"),
     extra_args: $("extraArgs").value, extra_env: $("extraEnv").value };
   let result;

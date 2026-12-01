@@ -1,108 +1,68 @@
-"""First-run setup of the release.
+"""First-run native setup for Qwen Station q27 (Windows & Linux — no WSL, no Docker, no root rights).
 
-Windows (class Setup): the app itself, a dedicated WSL distribution and the engine in it.
-Linux (class NativeSetup): the engine in one folder of the user, no WSL and no root rights.
+- Windows: installs the app to %LOCALAPPDATA%\\Programs\\Qwen Station q27, unpacks the bundled q27 runtime
+  into <location>\\engine\\q27, reuses or downloads the target model and DSpine drafter, and verifies.
+- Linux: uses the q27 runtime bundled inside the AppImage / installed app, reuses (symlinks) or downloads
+  the target model and DSpine drafter into <location>/models, and verifies.
 
-The heavy lifting happens in engine/provision.sh; this module prepares the place for it, copies the engine
-bundle there and turns the script's progress lines into state for the dashboard. Every step can be
-repeated, so a failed or cancelled setup is simply started again.
+Every step is idempotent and resumable, so a failed or cancelled setup simply continues where it stopped.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import re
 import platform
 import shutil
-import signal
 import string
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
 
-from . import gpu, installer
-from .config import (MANAGED_BASE_IMAGE, Config, native_prefix, resource_path, save_settings,
-                     windows_to_wsl_path)
+from . import gpu, installer, q27_engine
+from .config import Config, native_prefix, resource_path, save_settings
+from .q27_engine import (
+    ENGINE_VERSION,
+    Q27_VERSION,
+    Q27_WIN_ARCHIVE,
+    Q27_WIN_SHA256,
+    Q27_WIN_URL,
+    SPEC_PROFILES,
+    WEIGHT_PROFILES,
+)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-MIN_FREE_GB = 45  # measured 31 GB after the setup (distribution, vLLM, two checkpoints, caches), plus headroom
-MIN_WSL = (2, 4, 4)  # first version whose `wsl --install` takes --name and --location
-MIN_WINDOWS_BUILD = 19044  # Windows 10 21H2: GPU compute inside WSL
-MIN_VRAM_MIB = 30000  # the model is built for a 32 GB card
-# id, label, share of the total time in percent
-STEPS = (
-    ("app", "Install the app", 1),
-    ("wsl", "Check and set up WSL", 1),
-    ("distro", "Create the Linux environment", 4),
-    ("files", "Copy the engine files", 1),
-    ("system", "Compiler and tools", 5),
-    ("uv", "Package manager uv", 1),
-    ("venv", "Python 3.12", 2),
-    ("vllm", "vLLM with PyTorch and CUDA", 20),
-    ("cuda", "CUDA compiler", 3),
-    ("patches", "vLLM patches", 1),
-    ("kernels", "Prebuilt GPU kernels", 2),
-    ("target", "Download the model", 50),
-    ("drafter", "Download the drafter", 7),
-    ("verify", "Final check", 2),
+MIN_FREE_GB = 28  # ~18 GB model + ~4 GB drafter + ~0.12 GB runtime + headroom
+MIN_WINDOWS_BUILD = 19044  # Windows 10 21H2+
+MIN_VRAM_MIB = 30000  # RTX 5090 (32 GB)
+
+# id, label, share of total progress in percent
+WINDOWS_STEPS = (
+    ("app", "Install the app", 2),
+    ("engine", "Extract q27 engine", 6),
+    ("target", "Prepare model weights", 70),
+    ("drafter", "Download speculative drafter", 18),
+    ("verify", "Final check", 4),
 )
-# Native Linux: no app copy (installer.linux_handover did that before the app started), no WSL, no distribution.
-NATIVE_STEPS = tuple(step for step in STEPS if step[0] not in ("app", "wsl", "distro"))
-NATIVE_MIN_FREE_GB = 40  # measured 28 GB after the setup, plus headroom
-WSL_DECLINED = ("WSL cannot be installed without administrator rights. Run the setup again and confirm the "
-                "Windows prompt.")
-WSL_FAILED = ("WSL could not be installed (exit code {code}). To install it by hand, run "
-              "`wsl --install --no-distribution` in a PowerShell as administrator, restart Windows and run the "
-              "setup again.")
-NO_VIRTUALIZATION = ("Virtualization is not enabled. Turn on \"Virtualization Technology\" in the BIOS/UEFI "
-                     "(Intel VT-x or AMD SVM), restart Windows and run the setup again.")
-_VIRTUALIZATION = re.compile(r"0x80370102|0x80370114|HCS_E_HYPERV|virtualization|Virtualisierung", re.I)
-_COPY_ENGINE = r"""set -e
-mkdir -p "$2"
-rm -rf "$2/engine"
-cp -r "$1" "$2/engine"
-find "$2/engine" -type f \( -name '*.sh' -o -name '*.py' -o -name '*.env' \) -exec sed -i 's/\r$//' {} +
-chmod +x "$2/engine/"*.sh
-"""
-_CANCEL = "pkill -TERM -f engine/provision.sh; pkill -TERM -f 'hf download'; pkill -TERM -x uv; pkill -TERM -x apt-get; true\n"
-
-
-def wsl_env() -> dict:
-    """wsl.exe writes its own messages in UTF-16 unless told otherwise."""
-    return {**os.environ, "WSL_UTF8": "1"}
-
-
-def detect_wsl() -> tuple[str, str]:
-    """('ok' | 'outdated' | 'missing', version). Windows ships a wsl.exe stub even when WSL is not installed."""
-    try:
-        status = subprocess.run(["wsl.exe", "--status"], capture_output=True, timeout=60,
-                                creationflags=NO_WINDOW, env=wsl_env())
-        if status.returncode != 0:
-            return "missing", ""
-        result = subprocess.run(["wsl.exe", "--version"], capture_output=True, timeout=60,
-                                creationflags=NO_WINDOW, env=wsl_env())
-    except (OSError, subprocess.TimeoutExpired):
-        return "missing", ""
-    text = result.stdout.decode("utf-8", "replace").replace("\x00", "")
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)", text) if result.returncode == 0 else None
-    if not match:  # the old WSL that came with Windows knows no --version
-        return "outdated", ""
-    version = tuple(int(part) for part in match.groups())
-    return ("ok" if version >= MIN_WSL else "outdated"), ".".join(match.groups())
+LINUX_STEPS = tuple(step for step in WINDOWS_STEPS if step[0] != "app")
 
 
 def bundled_engine_version() -> str:
-    for line in (resource_path("engine") / "engine.env").read_text(encoding="utf-8").splitlines():
-        if line.startswith("ENGINE_VERSION="):
-            return line.split("=", 1)[1].strip()
-    return ""
+    env_file = resource_path("engine") / "engine.env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith("ENGINE_VERSION="):
+                return line.split("=", 1)[1].strip()
+    return ENGINE_VERSION
 
 
 def is_local_drive(root: str) -> bool:
-    """True for a built-in disk. WSL cannot keep its virtual disk on a network share, USB sticks are too slow."""
+    """True for a built-in disk on Windows."""
     if os.name != "nt":
         return True
     import ctypes
@@ -110,7 +70,9 @@ def is_local_drive(root: str) -> bool:
 
 
 def suggest_location() -> str:
-    """A folder on the local drive with the most free space; the distribution's disk grows to about 32 GB."""
+    """Windows: folder on the local drive with the most free space. Linux: XDG data folder."""
+    if os.name != "nt":
+        return native_prefix()
     best, free = "C", -1
     for letter in string.ascii_uppercase[2:]:
         if not is_local_drive(f"{letter}:\\"):
@@ -121,93 +83,91 @@ def suggest_location() -> str:
             continue
         if usage.free > free:
             best, free = letter, usage.free
-    return f"{best}:\\QwenStation"
+    return f"{best}:\\QwenStation-q27"
 
 
-def parse_marker(line: str) -> tuple[str, str, list[str]] | None:
-    """'::step vllm done' -> ('step', 'vllm', ['done']); '::progress target 12 99' -> ('progress', 'target', ['12', '99'])."""
-    if not line.startswith("::"):
-        return None
-    parts = line[2:].split()
-    if len(parts) < 3 or parts[0] not in ("step", "progress", "hint"):
-        return None
-    return parts[0], parts[1], parts[2:]
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def split_lines(pending: bytes, final: bool = False) -> tuple[list[tuple[str, bool]], bytes]:
-    """Cut complete lines off a byte buffer. A line that ends in a bare \\r is a redrawn progress line."""
-    lines = []
-    while True:
-        positions = [position for position in (pending.find(b"\n"), pending.find(b"\r")) if position >= 0]
-        if not positions:
-            break
-        cut = min(positions)
-        if pending[cut:cut + 1] == b"\r" and cut + 1 == len(pending) and not final:
-            break  # the \n of a \r\n may still be on its way
-        crlf = pending[cut:cut + 2] == b"\r\n"
-        progress = pending[cut:cut + 1] == b"\r" and not crlf
-        raw, pending = pending[:cut], pending[cut + (2 if crlf else 1):]
-        text = raw.decode("utf-8", "replace").replace("\x00", "").strip()
-        if text:
-            lines.append((text, progress))
-    if final:
-        text = pending.decode("utf-8", "replace").replace("\x00", "").strip()
-        if text:
-            lines.append((text, False))
-        pending = b""
-    return lines, pending
+def _extract_windows_q27(archive: Path, dest: Path, cancelled=None) -> None:
+    """Extract qwen3-27b-5090-v*-windows-x64.zip into dest, stripping its single top-level folder."""
+    staging = dest.with_name(dest.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    staging_root = staging.resolve()
+    with zipfile.ZipFile(archive, "r") as zf:
+        names = [n for n in zf.namelist() if n]
+        for n in names:
+            parts = n.replace("\\", "/").split("/")
+            if n.startswith(("/", "\\")) or ".." in parts:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise ValueError(f"Unsafe path in archive: {n}")
+        roots = {n.split("/", 1)[0] for n in names}
+        only_root = next(iter(roots)) if len(roots) == 1 else ""
+        strip_prefix = f"{only_root}/" if only_root not in ("", ".", "..") else ""
+        for info in zf.infolist():
+            if cancelled and cancelled():
+                shutil.rmtree(staging, ignore_errors=True)
+                raise InterruptedError("Setup cancelled")
+            rel = info.filename
+            if strip_prefix and rel.startswith(strip_prefix):
+                rel = rel[len(strip_prefix):]
+            if not rel or rel.endswith("/"):
+                continue
+            target = (staging / rel).resolve()
+            if not target.is_relative_to(staging_root):
+                shutil.rmtree(staging, ignore_errors=True)
+                raise ValueError(f"Unsafe path in archive: {info.filename}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    (staging / ".engine_version").write_text(bundled_engine_version() + "\n", encoding="utf-8")
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    staging.rename(dest)
 
 
-class Setup:
-    """The setup on Windows: WSL, a distribution of its own, the engine inside it."""
+class Q27Setup:
+    """Unified native first-run setup for Windows and Linux (zero WSL, zero Docker)."""
 
-    steps = STEPS
-    platform = "windows"
     min_free_gb = MIN_FREE_GB
 
     def __init__(self, config: Config, log) -> None:
         self.config = config
         self.log = log
-        self.state = "off"  # off | checking | needed | running | restart | failed | done
-        self.reason = ""  # install | update | app
-        self.checks: list[dict] = []  # what the machine needs before the setup can run
+        self.platform = "windows" if os.name == "nt" else "linux"
+        self.steps = WINDOWS_STEPS if self.platform == "windows" else LINUX_STEPS
+        self.state = "off"  # off | checking | needed | running | failed | done
+        self.reason = ""  # install | update | models | app
+        self.checks: list[dict] = []
         self.error = ""
-        self.fresh = False  # set once this process finished a setup: the first model start compiles kernels
+        self.fresh = False
         self.started_at: float | None = None
         self.finished_at: float | None = None
         self.on_done = lambda: None
         self.labels = {key: label for key, label, _ in self.steps}
         self._steps = {key: {"status": "pending", "progress": None, "started": None, "seconds": None}
                        for key, _, _ in self.steps}
-        self._process: subprocess.Popen | None = None
         self._cancelled = False
-        self._hint = ""  # what the provisioning script tells the user to do after a failure
         self._lock = threading.Lock()
 
     # ---- state -----------------------------------------------------------------
 
-    def wsl(self, *command: str) -> list[str]:
-        return ["wsl.exe", "-d", self.config.distro, "-u", "root", "--exec", *command]
+    def default_location(self) -> str:
+        return self.config.engine_location or self.config.prefix or suggest_location()
 
-    def wsl_state(self) -> tuple[str, str]:
-        return detect_wsl()
+    def _prefix(self) -> Path:
+        return Path(self.config.prefix or self.default_location())
 
-    def prerequisites(self) -> list[dict]:
-        """Windows, graphics card and WSL. A missing or old WSL is not a blocker: the setup installs it."""
-        checks = []
-        build = sys.getwindowsversion().build if os.name == "nt" else MIN_WINDOWS_BUILD
-        checks.append({"id": "windows", "label": "Windows", "ok": build >= MIN_WINDOWS_BUILD, "blocking": True,
-                       "detail": f"Build {build}" if build >= MIN_WINDOWS_BUILD else
-                       f"Build {build} is too old. Windows 11 or Windows 10 version 21H2 or later is required."})
-        checks.append(self.gpu_check())
-        state, version = self.wsl_state()
-        detail = {"ok": f"Version {version}",
-                  "outdated": f"Version {version or 'unknown'} is too old. The setup updates WSL.",
-                  "missing": "Missing. The setup installs WSL: Windows asks for administrator rights and has to "
-                             "restart once afterwards. Qwen Station then continues on its own."}[state]
-        checks.append({"id": "wsl", "label": "WSL", "ok": True, "warn": state != "ok", "blocking": False,
-                       "state": state, "detail": detail})
-        return checks
+    def _models_root(self, prefix: Path | None = None) -> Path:
+        if self.config.model_base:
+            return Path(self.config.model_base)
+        return (prefix or self._prefix()) / "models"
 
     def gpu_check(self) -> dict:
         try:
@@ -222,57 +182,88 @@ class Setup:
         size = f"{name}, {card['mem_total'] / 1024:.0f} GiB"
         if card["mem_total"] < MIN_VRAM_MIB:
             return {"id": "gpu", "label": "Graphics card", "ok": False, "blocking": True,
-                    "detail": f"{size}. The model needs an RTX 5090 with 32 GB."}
+                    "detail": f"{size}. The model needs an RTX 5090 (Blackwell sm_120, 32 GB)."}
         known = self.config.gpu_match.lower() in card["name"].lower()
         return {"id": "gpu", "label": "Graphics card", "ok": True, "warn": not known, "blocking": False,
-                "detail": size if known else f"{size}. Only the RTX 5090 is tested."}
+                "detail": size if known else f"{size}. The q27 engine targets RTX 5090 (sm_120)."}
 
-    def default_location(self) -> str:
-        return self.config.engine_location or suggest_location()
-
-    def distro_exists(self) -> bool | None:
-        """None when wsl.exe itself is missing or broken."""
-        try:
-            result = subprocess.run(["wsl.exe", "-l", "-q"], capture_output=True, timeout=30,
-                                    creationflags=NO_WINDOW, env=wsl_env())
-            if result.returncode != 0:
-                # Having no distribution at all also ends with an error code; only a missing WSL is fatal.
-                status = subprocess.run(["wsl.exe", "--status"], capture_output=True, timeout=30,
-                                        creationflags=NO_WINDOW, env=wsl_env())
-                return False if status.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        names = [name.strip() for name in result.stdout.decode("utf-8", "replace").replace("\x00", "").splitlines()]
-        return self.config.distro in names
+    def prerequisites(self) -> list[dict]:
+        checks: list[dict] = []
+        if self.platform == "windows":
+            build = sys.getwindowsversion().build if os.name == "nt" else MIN_WINDOWS_BUILD
+            checks.append({
+                "id": "system",
+                "label": "Windows",
+                "ok": build >= MIN_WINDOWS_BUILD,
+                "blocking": True,
+                "detail": f"Build {build} (native, no WSL required)" if build >= MIN_WINDOWS_BUILD else
+                f"Build {build} is too old. Windows 11 or Windows 10 version 21H2 or later is required.",
+            })
+        else:
+            machine = platform.machine()
+            supported = sys.platform.startswith("linux") and machine in ("x86_64", "AMD64")
+            system = f"{platform.system()} {platform.release()}, {machine}"
+            checks.append({
+                "id": "system",
+                "label": "System",
+                "ok": supported,
+                "blocking": True,
+                "detail": f"{system} (native, no Docker required)" if supported else
+                f"{system}. The q27 engine needs Linux on x86_64.",
+            })
+        checks.append(self.gpu_check())
+        return checks
 
     def installed(self) -> dict | None:
         try:
-            result = subprocess.run(self.wsl("cat", f"{self.config.prefix}/installed.json"), capture_output=True,
-                                    timeout=90, creationflags=NO_WINDOW, env=wsl_env())
-            info = json.loads(result.stdout.decode("utf-8", "replace")) if result.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired, ValueError):
+            info = json.loads((self._prefix() / "installed.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return None
         return info if isinstance(info, dict) else None
 
+    def _models_ready(self, prefix: Path) -> bool:
+        models = self._models_root(prefix)
+        target = models / WEIGHT_PROFILES[self.config.weights]["dir"]
+        if not q27_engine.is_checkpoint_complete(target):
+            return False
+        draft_entry = SPEC_PROFILES.get(self.config.spec)
+        if draft_entry and draft_entry["dir"]:
+            if not q27_engine.is_checkpoint_complete(models / draft_entry["dir"]):
+                return False
+        return True
+
     def check(self) -> str:
         """Decide whether a setup is needed. Cheap enough to run at every start."""
-        if self.config.mode not in ("managed", "native") or self.config.mock:
+        if self.config.mock:
             self.state = "off"
             return self.state
-        info = self.installed() if self.distro_exists() else None
-        engine_current = bool(info) and info.get("engine") == bundled_engine_version()
-        checks = [] if engine_current else self.prerequisites()
+        prefix = self._prefix()
+        info = self.installed()
+        engine_ok = (
+            bool(info)
+            and info.get("engine") == bundled_engine_version()
+            and q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root()) is not None
+        )
+        models_ok = self._models_ready(prefix)
+        all_ready = engine_ok and models_ok
+        checks = [] if all_ready else self.prerequisites()
         with self._lock:
             self.checks = checks
-            if engine_current and not installer.install_needed():
+            if all_ready and not installer.install_needed():
                 self.state = "done"
+            elif all_ready:
+                self.reason = "app"
+                self.state = "needed"
+            elif engine_ok:
+                self.reason = "models"
+                self.state = "needed"
             else:
-                self.reason = "app" if engine_current else ("update" if info else "install")
+                self.reason = "update" if info else "install"
                 self.state = "needed"
         return self.state
 
     def install_app_only(self) -> None:
-        """The engine is in place and only the app is new: no questions, and a failure never blocks the model."""
+        """The engine and models are in place and only the app is new."""
         try:
             self.log.add(f"--- App installed: {installer.install_app()}", "step")
         except OSError as exc:
@@ -289,15 +280,27 @@ class Setup:
                 seconds = step["seconds"]
                 if step["status"] == "active" and step["started"]:
                     seconds = now - step["started"]
-                steps.append({"id": key, "label": label, "weight": weight, "status": step["status"],
-                              "progress": step["progress"],
-                              "seconds": None if seconds is None else round(seconds, 1)})
-            return {"state": self.state, "reason": self.reason, "error": self.error, "fresh": self.fresh,
-                    "checks": self.checks if self.state == "needed" else [],
-                    "steps": steps if self.state in ("running", "failed") else [],
-                    "started_at": self.started_at, "finished_at": self.finished_at,
-                    "location": self.default_location(), "platform": self.platform,
-                    "distro": self.config.distro, "min_free_gb": self.min_free_gb}
+                steps.append({
+                    "id": key,
+                    "label": label,
+                    "weight": weight,
+                    "status": step["status"],
+                    "progress": step["progress"],
+                    "seconds": None if seconds is None else round(seconds, 1),
+                })
+            return {
+                "state": self.state,
+                "reason": self.reason,
+                "error": self.error,
+                "fresh": self.fresh,
+                "checks": self.checks if self.state == "needed" else [],
+                "steps": steps if self.state in ("running", "failed") else [],
+                "started_at": self.started_at,
+                "finished_at": self.finished_at,
+                "location": self.default_location(),
+                "platform": self.platform,
+                "min_free_gb": self.min_free_gb,
+            }
 
     def _mark(self, key: str, status: str) -> None:
         now = time.time()
@@ -306,7 +309,6 @@ class Setup:
             if step is None:
                 return
             if status == "active":
-                self._hint = ""
                 step.update(status="active", started=now, seconds=None)
                 return
             if step["started"]:
@@ -315,12 +317,17 @@ class Setup:
             if status == "done" and step["progress"]:
                 step["progress"] = [step["progress"][1], step["progress"][1]]
 
+    def _set_progress(self, key: str, done: int, total: int) -> None:
+        with self._lock:
+            if key in self._steps:
+                self._steps[key]["progress"] = [int(done), int(total)]
+
     # ---- run -------------------------------------------------------------------
 
     def start(self, location: str = "") -> str:
         """Returns an error message, or '' when the setup started."""
-        if self.config.mode not in ("managed", "native") or self.config.mock:
-            return "This installation is not managed by the app."
+        if self.config.mock:
+            return "Mock mode does not run setup."
         blocked = [check for check in self.prerequisites() if check["blocking"] and not check["ok"]]
         if blocked:
             return "; ".join(f"{check['label']}: {check['detail']}" for check in blocked)
@@ -335,7 +342,6 @@ class Setup:
             self.started_at = time.time()
             self.finished_at = None
             self._cancelled = False
-            self._hint = ""
             for step in self._steps.values():
                 step.update(status="pending", progress=None, started=None, seconds=None)
         threading.Thread(target=self._run, args=(location,), name="setup", daemon=True).start()
@@ -343,271 +349,29 @@ class Setup:
 
     def resolve_location(self, location: str) -> tuple[str, str]:
         """(folder to use, error message). An existing installation stays where it is."""
-        exists = self.distro_exists()
-        location = (location or "").strip() or self.config.engine_location or suggest_location()
-        if exists and self.config.engine_location:
-            location = self.config.engine_location  # the disk stays where it is
-        path = Path(location)
-        if len(location) < 4 or location[1:3] != ":\\" or not path.is_absolute():
-            return location, "The folder must be a full Windows path, for example D:\\QwenStation."
-        if not exists:
+        already = self.installed() is not None
+        if already and self.config.prefix:
+            return self.config.prefix, ""
+        location = (location or "").strip() or self.default_location()
+        if self.platform == "windows":
+            path = Path(location)
+            if len(location) < 4 or location[1:3] != ":\\" or not path.is_absolute():
+                return location, "The folder must be a full Windows path, for example D:\\QwenStation-q27."
             if not is_local_drive(path.anchor):
-                return location, (f"{path.anchor} is not a built-in drive. The Linux environment needs a local "
-                                  "disk, ideally an SSD.")
+                return location, f"{path.anchor} is not a built-in drive. Choose a local SSD."
             try:
                 free_gb = shutil.disk_usage(path.anchor).free / 2 ** 30
             except OSError:
                 return location, f"The drive {path.anchor} is not reachable."
-            if free_gb < MIN_FREE_GB:
+            if free_gb < self.min_free_gb:
                 return location, (f"Only {free_gb:.0f} GB free on {path.anchor}. The setup needs about "
-                                  f"{MIN_FREE_GB} GB. Choose another drive.")
-        return location, ""
+                                  f"{self.min_free_gb} GB. Choose another drive.")
+            return str(path), ""
 
-    def cancel(self) -> None:
-        """Stop a running setup, including what it started inside the distribution."""
-        with self._lock:
-            if self.state != "running":
-                return
-            self._cancelled = True
-        try:
-            subprocess.run(self.wsl("bash", "-s"), input=_CANCEL.encode("utf-8"), capture_output=True, timeout=30,
-                           creationflags=NO_WINDOW, env=wsl_env())
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        process = self._process
-        if process is not None and process.poll() is None:
-            process.terminate()
-
-    def _fail(self, key: str, message: str) -> None:
-        self._mark(key, "failed")
-        self.log.add(f"Setup failed: {message}", "error")
-        with self._lock:
-            self.error = message
-            self.finished_at = time.time()
-            self.state = "failed"
-
-    def _distro_hint(self, seen: int) -> str:
-        lines = " ".join(line["text"] for line in self.log.since(seen))
-        return NO_VIRTUALIZATION if _VIRTUALIZATION.search(lines) else ""
-
-    def _restart(self, location: str) -> None:
-        """WSL is installed but Windows has to restart first. Remember where to continue."""
-        save_settings({"mode": "managed", "distro": self.config.distro, "prefix": self.config.prefix,
-                       "engine_location": location, "setup_pending": True})
-        try:
-            installer.run_after_restart()
-        except OSError as exc:
-            self.log.add(f"The automatic start after the restart could not be registered: {exc}", "warn")
-        self._mark("wsl", "done")
-        self.log.add("=== WSL is installed. Windows has to restart now. The setup continues afterwards.", "step")
-        with self._lock:
-            self.state = "restart"
-
-    def resume_after_restart(self) -> bool:
-        """Continue a setup that was waiting for the restart. True when it started."""
-        if not self.config.setup_pending or self.state != "needed":
-            return False
-        self.config.setup_pending = False
-        save_settings({"setup_pending": False})  # once only: a second failure must not loop
-        error = self.start(self.config.engine_location)
-        if error:
-            self.log.add(f"The setup could not continue after the restart: {error}", "warn")
-        return not error
-
-    def handle_line(self, text: str, progress: bool = False, markers: bool = False) -> None:
-        marker = parse_marker(text) if markers else None
-        if marker is None:
-            self.log.add(text, progress=progress)
-        elif marker[0] == "step":
-            status = {"start": "active", "done": "done", "skip": "skipped", "fail": "failed"}.get(marker[2][0])
-            if status:
-                self._mark(marker[1], status)
-            if status == "active":
-                self.log.add(f"--- Setup: {self.labels.get(marker[1], marker[1])}", "step")
-        elif marker[0] == "hint":
-            with self._lock:
-                self._hint = " ".join(marker[2])
-        elif len(marker[2]) == 2:
-            try:
-                values = [int(marker[2][0] or 0), int(marker[2][1])]
-            except ValueError:
-                return
-            with self._lock:
-                if marker[1] in self._steps:
-                    self._steps[marker[1]]["progress"] = values
-
-    def _stream(self, command: list[str], stdin: bytes | None = None, markers: bool = False) -> int:
-        # Its own session on Linux: a cancel then ends the whole tree (downloads, pip) and nothing else.
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                                   creationflags=NO_WINDOW, env=wsl_env(), start_new_session=os.name != "nt")
-        self._process = process
-        assert process.stdout is not None
-        if stdin is not None:
-            assert process.stdin is not None
-            process.stdin.write(stdin)
-            process.stdin.close()
-        descriptor = process.stdout.fileno()
-        pending = b""
-        while True:
-            try:
-                chunk = os.read(descriptor, 65536)
-            except OSError:
-                chunk = b""
-            lines, pending = split_lines(pending + chunk, final=not chunk)
-            for text, progress in lines:
-                self.handle_line(text, progress, markers)
-            if not chunk:
-                break
-        code = process.wait()
-        process.stdout.close()
-        self._process = None
-        return code
-
-    def _run(self, location: str) -> None:
-        try:
-            self._run_steps(location)
-        except Exception as exc:  # the dashboard must show a failure, never hang in "running"
-            self._fail("verify", f"Unexpected error: {exc!r}")
-
-    def _run_steps(self, location: str) -> None:
-        config = self.config
-        self.log.add(f"=== Setup: distribution {config.distro}, folder {location}", "step")
-
-        self._mark("app", "active")
-        if installer.install_needed():
-            try:
-                self.log.add(f"App installed: {installer.install_app()}")
-            except OSError as exc:
-                return self._fail("app", f"The app could not be installed: {exc}")
-            self._mark("app", "done")
-        else:
-            self._mark("app", "skipped")
-
-        self._mark("wsl", "active")
-        state, _ = self.wsl_state()
-        installed_now = False
-        if state == "missing":
-            self.log.add("--- WSL is missing and will be installed. Windows asks for administrator rights.", "step")
-            code = installer.run_elevated("wsl.exe", "--install", "--no-distribution")
-            if code == 1223:
-                return self._fail("wsl", WSL_DECLINED)
-            installed_now = True
-            state, _ = self.wsl_state()
-            if state == "missing":
-                # Windows has switched the features on, but they only work after a restart.
-                return self._restart(location) if code == 0 else self._fail("wsl", WSL_FAILED.format(code=code))
-        if state == "outdated":
-            self.log.add("--- WSL is too old and will be updated.", "step")
-            if self._stream(["wsl.exe", "--update"]) != 0 or self.wsl_state()[0] != "ok":
-                installer.run_elevated("wsl.exe", "--update")
-            if self.wsl_state()[0] != "ok":
-                return self._fail("wsl", "WSL could not be updated. Run `wsl --update` in a PowerShell and run "
-                                         "the setup again.")
-        self._mark("wsl", "done")
-
-        self._mark("distro", "active")
-        exists = self.distro_exists()
-        seen = self.log.seq
-        if not exists:
-            Path(location).mkdir(parents=True, exist_ok=True)
-            code = self._stream(["wsl.exe", "--install", MANAGED_BASE_IMAGE, "--name", config.distro,
-                                 "--location", str(Path(location) / "wsl"), "--no-launch"])
-            if self._cancelled:
-                return self._fail("distro", "The setup was cancelled.")
-            if code != 0 or not self.distro_exists():
-                if installed_now:
-                    return self._restart(location)
-                return self._fail("distro", self._distro_hint(seen) or
-                                  f"The Linux environment could not be created (exit code {code}). See the log for details.")
-        if self._stream(self.wsl("true")) != 0:
-            if installed_now:
-                return self._restart(location)
-            return self._fail("distro", self._distro_hint(seen) or
-                              "The Linux environment does not start. See the log for details.")
-        self._mark("distro", "skipped" if exists else "done")
-
-        self._mark("files", "active")
-        source = windows_to_wsl_path(str(resource_path("engine")))
-        if self._stream(self.wsl("bash", "-s", "--", source, config.prefix), stdin=_COPY_ENGINE.encode("utf-8")) != 0:
-            return self._fail("files", "The engine files could not be copied into the Linux environment.")
-        self._mark("files", "done")
-
-        if not self._provision():
-            return
-        config.engine_location = location
-        self._finish({"mode": "managed", "distro": config.distro, "prefix": config.prefix,
-                      "engine_location": location, "setup_pending": False})
-
-    def _provision(self) -> bool:
-        """Run provision.sh below the prefix. False when it failed (the failure is already reported)."""
-        prefix = self.config.prefix
-        code = self._stream(self.wsl("env", f"QWEN_STATION_PREFIX={prefix}", "bash",
-                                     f"{prefix}/engine/provision.sh", "all"), markers=True)
-        if code == 0:
-            return True
-        with self._lock:
-            failed = next((key for key, step in self._steps.items() if step["status"] in ("failed", "active")),
-                          "verify")
-            hint = self._hint
-        if self._cancelled:
-            self._fail(failed, "The setup was cancelled. Next time it continues where it stopped.")
-        else:
-            self._fail(failed, hint or f"Step \"{self.labels.get(failed, failed)}\" failed. See the log for "
-                                       "details. You can run the setup again; finished steps are kept.")
-        return False
-
-    def _finish(self, settings: dict) -> None:
-        save_settings(settings)
-        self.log.add("=== Setup complete", "step")
-        with self._lock:
-            self.fresh = True
-            self.state = "done"
-        self.on_done()
-
-
-class NativeSetup(Setup):
-    """The setup on Linux: everything below one folder of the user. Nothing runs as root, except the
-    installation of a compiler when the system has none."""
-
-    steps = NATIVE_STEPS
-    platform = "linux"
-    min_free_gb = NATIVE_MIN_FREE_GB
-
-    def wsl(self, *command: str) -> list[str]:
-        return list(command)  # no WSL in between: the command runs as it is
-
-    def wsl_state(self) -> tuple[str, str]:
-        return "ok", ""
-
-    def distro_exists(self) -> bool:
-        return True
-
-    def default_location(self) -> str:
-        return self.config.prefix or native_prefix()
-
-    def installed(self) -> dict | None:
-        try:
-            info = json.loads((Path(self.config.prefix) / "installed.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return info if isinstance(info, dict) else None
-
-    def prerequisites(self) -> list[dict]:
-        machine = platform.machine()
-        supported = sys.platform.startswith("linux") and machine in ("x86_64", "AMD64")
-        system = f"{platform.system()} {platform.release()}, {machine}"
-        return [{"id": "system", "label": "System", "ok": supported, "blocking": True,
-                 "detail": system if supported else f"{system}. The engine needs Linux on x86_64."},
-                self.gpu_check()]
-
-    def resolve_location(self, location: str) -> tuple[str, str]:
-        if self.installed():
-            return self.config.prefix, ""  # an existing installation stays where it is
-        location = os.path.expanduser((location or "").strip() or self.default_location())
+        location = os.path.expanduser(location)
         path = Path(location)
         if not path.is_absolute():
-            return location, "The folder must be a full path, for example /data/qwen-station."
+            return location, "The folder must be a full path, for example /data/qwen-station-q27."
         existing = next((parent for parent in (path, *path.parents) if parent.exists()), Path("/"))
         if not os.access(existing, os.W_OK):
             return location, f"No write access to {existing}. Choose a folder in your home directory or on a data disk."
@@ -625,48 +389,205 @@ class NativeSetup(Setup):
             if self.state != "running":
                 return
             self._cancelled = True
-        process = self._process
-        if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)  # the provisioning runs in its own session
-            except (OSError, AttributeError):
-                process.terminate()
+
+    def _is_cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def _fail(self, key: str, message: str) -> None:
+        self._mark(key, "failed")
+        self.log.add(f"Setup failed: {message}", "error")
+        with self._lock:
+            self.error = message
+            self.finished_at = time.time()
+            self.state = "failed"
+
+    def _run(self, location: str) -> None:
+        try:
+            self._run_steps(location)
+        except InterruptedError:
+            with self._lock:
+                active = next((k for k, s in self._steps.items() if s["status"] == "active"), "verify")
+            self._fail(active, "The setup was cancelled. Next time it continues where it stopped.")
+        except Exception as exc:
+            with self._lock:
+                active = next((k for k, s in self._steps.items() if s["status"] == "active"), "verify")
+            self._fail(active, f"Unexpected error: {exc}")
+
+    def _prepare_engine(self, prefix: Path) -> None:
+        engine_dir = prefix / "engine"
+        engine_dir.mkdir(parents=True, exist_ok=True)
+        # Copy helper scripts (q27_runner.py, engine.env).
+        bundled_engine = resource_path("engine")
+        for name in ("q27_runner.py", "engine.env"):
+            src = bundled_engine / name
+            if src.is_file():
+                data = src.read_bytes().replace(b"\r\n", b"\n")
+                (engine_dir / name).write_bytes(data)
+
+        if self.platform == "windows":
+            q27_dir = engine_dir / "q27"
+            marker = q27_dir / ".engine_version"
+            current = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+            if current == bundled_engine_version() and q27_engine.q27_library_path(q27_dir).is_file():
+                self._mark("engine", "skipped")
+                return
+            bundled_zip = bundled_engine / Q27_WIN_ARCHIVE
+            if not bundled_zip.is_file():
+                # Development fallback: fetch the pinned archive from GitHub and verify SHA256.
+                bundled_zip = engine_dir / Q27_WIN_ARCHIVE
+                if not bundled_zip.is_file() or _sha256_file(bundled_zip) != Q27_WIN_SHA256:
+                    self.log.add(f"Downloading {Q27_WIN_URL} ...")
+                    part = bundled_zip.with_name(bundled_zip.name + ".part")
+                    with urllib.request.urlopen(Q27_WIN_URL, timeout=120) as resp, part.open("wb") as out:
+                        total = int(resp.headers.get("Content-Length") or 0)
+                        done = 0
+                        while chunk := resp.read(1 << 20):
+                            if self._is_cancelled():
+                                raise InterruptedError("Cancelled")
+                            out.write(chunk)
+                            done += len(chunk)
+                            if total:
+                                self._set_progress("engine", done, total)
+                    actual = _sha256_file(part)
+                    if actual != Q27_WIN_SHA256:
+                        part.unlink(missing_ok=True)
+                        raise RuntimeError(f"q27 archive SHA256 mismatch: expected {Q27_WIN_SHA256[:12]}, got {actual[:12]}")
+                    os.replace(part, bundled_zip)
+            self.log.add(f"Unpacking q27 {Q27_VERSION} into {q27_dir} ...")
+            _extract_windows_q27(bundled_zip, q27_dir, cancelled=self._is_cancelled)
+            self._mark("engine", "done")
+            return
+
+        # Linux: q27 runtime is bundled inside the AppImage / installed app (or QWEN_STATION_Q27_DIR).
+        runtime = q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root())
+        if runtime is None:
+            raise RuntimeError(
+                "Bundled Linux q27 runtime not found. Run from the Qwen Station q27 AppImage or set QWEN_STATION_Q27_DIR."
+            )
+        self.log.add(f"Using native Linux q27 runtime: {runtime}")
+        self._mark("engine", "done")
+
+    def _prepare_target(self, prefix: Path) -> None:
+        profile_key = self.config.weights
+        profile = WEIGHT_PROFILES[profile_key]
+        target = self._models_root(prefix) / profile["dir"]
+        if q27_engine.is_checkpoint_complete(target):
+            self.log.add(f"Model already present: {target}")
+            self._mark("target", "skipped")
+            return
+        existing = q27_engine.find_existing_checkpoint(profile_key)
+        if existing is not None and existing.resolve() != target.resolve():
+            action = "Linking" if os.name != "nt" else "Copying"
+            self.log.add(f"{action} existing local {profile['label']} weights from {existing} -> {target}")
+            q27_engine.import_local_checkpoint(
+                existing,
+                target,
+                progress=lambda done, total: self._set_progress("target", done, total),
+                cancelled=self._is_cancelled,
+            )
+            self._mark("target", "done")
+            return
+        self.log.add(f"Downloading {profile['label']} ({profile['repo']}@{profile['rev'][:10]})...")
+        q27_engine.download_repo(
+            profile["repo"],
+            profile["rev"],
+            target,
+            progress=lambda done, total: self._set_progress("target", done, total),
+            log=lambda msg: self.log.add(msg),
+            cancelled=self._is_cancelled,
+        )
+        self._mark("target", "done")
+
+    def _prepare_drafter(self, prefix: Path) -> None:
+        spec_key = self.config.spec
+        profile = SPEC_PROFILES.get(spec_key)
+        if not profile or not profile["dir"]:
+            self._mark("drafter", "skipped")
+            return
+        target = self._models_root(prefix) / profile["dir"]
+        if q27_engine.is_checkpoint_complete(target):
+            self.log.add(f"Drafter already present: {target}")
+            self._mark("drafter", "skipped")
+            return
+        self.log.add(f"Downloading {profile['label']} ({profile['repo']}@{profile['rev'][:10]})...")
+        q27_engine.download_repo(
+            profile["repo"],
+            profile["rev"],
+            target,
+            progress=lambda done, total: self._set_progress("drafter", done, total),
+            log=lambda msg: self.log.add(msg),
+            cancelled=self._is_cancelled,
+        )
+        self._mark("drafter", "done")
 
     def _run_steps(self, location: str) -> None:
         config = self.config
+        prefix = Path(location)
+        prefix.mkdir(parents=True, exist_ok=True)
         config.prefix = location
-        # Keep the chosen cache and models discoverable after an interruption, even before installed.json exists.
-        save_settings({"mode": "native", "prefix": location})
-        self.log.add(f"=== Setup: folder {location}", "step")
-
-        self._mark("files", "active")
-        try:
-            target = Path(location) / "engine"
-            if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(resource_path("engine"), target, ignore=shutil.ignore_patterns("__pycache__"))
-            for script in target.rglob("*"):
-                if script.suffix in (".sh", ".py", ".env"):
-                    script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n"))
-                if script.suffix == ".sh":
-                    script.chmod(0o755)
-        except OSError as exc:
-            return self._fail("files", f"The engine files could not be copied to {location}: {exc}")
-        self._mark("files", "done")
-
-        if not self._provision():
-            return
         config.engine_location = location
-        self._finish({"mode": "native", "prefix": location, "engine_location": location, "setup_pending": False})
+        # Persist location early so an interrupted setup resumes cleanly in the same folder.
+        save_settings({"mode": "native", "prefix": location, "engine_location": location})
+        self.log.add(f"=== Setup (native q27 {Q27_VERSION}): folder {location}", "step")
+
+        if self.platform == "windows":
+            self._mark("app", "active")
+            if installer.install_needed():
+                try:
+                    self.log.add(f"App installed: {installer.install_app()}")
+                except OSError as exc:
+                    return self._fail("app", f"The app could not be installed: {exc}")
+                self._mark("app", "done")
+            else:
+                self._mark("app", "skipped")
+
+        self._mark("engine", "active")
+        self._prepare_engine(prefix)
+
+        self._mark("target", "active")
+        self._prepare_target(prefix)
+
+        self._mark("drafter", "active")
+        self._prepare_drafter(prefix)
+
+        self._mark("verify", "active")
+        runtime = q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root())
+        if runtime is None:
+            return self._fail("verify", "q27 engine runtime files are missing after extraction.")
+        if not self._models_ready(prefix):
+            return self._fail("verify", "Model or drafter weights are incomplete after download.")
+        installed_info = {
+            "engine": bundled_engine_version(),
+            "q27_version": Q27_VERSION,
+            "platform": self.platform,
+            "weights": config.weights,
+            "spec": config.spec,
+            "runtime": str(runtime),
+            "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        (prefix / "installed.json").write_text(
+            json.dumps(installed_info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        self._mark("verify", "done")
+
+        save_settings({"mode": "native", "prefix": location, "engine_location": location})
+        self.log.add("=== Setup complete", "step")
+        with self._lock:
+            self.fresh = True
+            self.finished_at = time.time()
+            self.state = "done"
+        self.on_done()
 
 
-def make_setup(config: Config, log) -> Setup:
-    return NativeSetup(config, log) if config.mode == "native" else Setup(config, log)
+def make_setup(config: Config, log) -> Q27Setup:
+    return Q27Setup(config, log)
 
 
 def uninstall_message(config: Config) -> str:
-    if config.mode == "native":
-        return ("Qwen Station is removed: the launcher, the menu entry and the app files. The engine and the models "
-                f"are kept.\nTo delete them too (about 28 GB): rm -rf {config.prefix}")
-    return ("Qwen Station is removed when you close this message. The engine and the models are kept.\n\n"
-            f"To delete them too (about 32 GB), run this in a PowerShell: wsl --unregister {config.distro}")
+    folder = config.prefix or config.engine_location or suggest_location()
+    if os.name != "nt":
+        return ("Qwen Station q27 is removed: the launcher, the menu entry and the app files. "
+                f"The models are kept.\nTo delete them too (~22 GB): rm -rf {folder}")
+    return ("Qwen Station q27 is removed when you close this message. The engine and the models are kept.\n\n"
+            f"To delete them too (~22 GB), delete the folder: {folder}")

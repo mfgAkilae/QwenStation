@@ -13,25 +13,37 @@ import subprocess
 import threading
 import time
 
-from .config import (AGENT_IDS, KV_CACHE_TYPES, ANY_HOST, API_KEY_PATTERN, DEFAULT_DRAFT_TOKENS, LOCAL_HOST, MAX_DRAFT_TOKENS,
-                     MAX_RAM_CACHE_GIB, MAX_SLOTS, Config)
+from .config import AGENT_IDS, ANY_HOST, API_KEY_PATTERN, KV_CACHE_TYPES, LOCAL_HOST, MAX_SLOTS, Config
+from .q27_engine import SPEC_PROFILES, WEIGHT_PROFILES
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Read when the model starts: a change waits for the next start while the model runs.
-MODEL_KEYS = ("api_host", "api_port", "api_key", "draft_tokens", "vision", "slots", "main_first", "ram_cache_gib",
-              "kv_cache", "opencode_adapter",
-              "fit_context", "extra_args", "extra_env")
+MODEL_KEYS = ("api_host", "api_port", "api_key", "weights", "spec", "kv_cache", "slots",
+              "vision", "fit_context", "extra_args", "extra_env")
 # Read all the time: a change applies at once.
 APP_KEYS = ("autostart", "close_action", "agents")
 # The dashboard's own port: the running app keeps it until it is started again.
 RESTART_KEYS = ("station_port",)
 EDITABLE = MODEL_KEYS + APP_KEYS + RESTART_KEYS
 
-KINDS = {"api_host": str, "api_port": int, "api_key": str, "station_port": int, "draft_tokens": int,
-         "fit_context": bool, "vision": bool, "slots": int, "main_first": bool, "ram_cache_gib": int, "kv_cache": str,
-         "opencode_adapter": bool, "extra_args": str, "extra_env": str, "autostart": bool, "close_action": str,
-         "agents": list}
+KINDS = {
+    "api_host": str,
+    "api_port": int,
+    "api_key": str,
+    "station_port": int,
+    "weights": str,
+    "spec": str,
+    "kv_cache": str,
+    "slots": int,
+    "vision": bool,
+    "fit_context": bool,
+    "extra_args": str,
+    "extra_env": str,
+    "autostart": bool,
+    "close_action": str,
+    "agents": list,
+}
 MIN_PORT = 1024
 MAX_TEXT = 2000
 
@@ -96,7 +108,7 @@ def _ordered(found: list[dict]) -> list[dict]:
     rows = [{"address": str(row.get("address", "")), "name": str(row.get("name", ""))}
             for row in found if isinstance(row, dict) and _usable(str(row.get("address", "")))]
     if primary and primary not in [row["address"] for row in rows]:
-        rows.append({"address": primary, "name": ""})  # the lookup found nothing: at least the main one
+        rows.append({"address": primary, "name": ""})
     rows.sort(key=lambda row: row["address"] != primary)
     return rows
 
@@ -115,10 +127,7 @@ def refresh_addresses() -> list[dict]:
 
 
 def local_addresses(max_age: float = 30.0) -> list[dict]:
-    """The IPv4 addresses of this machine with the names of their interfaces, the main one first.
-
-    Never waits for PowerShell: it answers from the last lookup and starts a new one in the background when
-    that is older than max_age. Before the first lookup is back, the names are missing."""
+    """The IPv4 addresses of this machine with the names of their interfaces, the main one first."""
     global _refreshing
     with _cache_lock:
         age, rows = time.time() - _cache[0], list(_cache[1])
@@ -126,7 +135,7 @@ def local_addresses(max_age: float = 30.0) -> list[dict]:
         if stale and os.name == "nt":
             _refreshing = True
     if stale and os.name != "nt":
-        return refresh_addresses()  # `ip addr` answers at once
+        return refresh_addresses()
     if stale:
         def work() -> None:
             global _refreshing
@@ -172,7 +181,7 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
     if host not in (LOCAL_HOST, ANY_HOST) and host != current.get("api_host") and not config.mock:
         known = [row["address"] for row in (local_addresses() if addresses is None else addresses)]
         if host not in known and addresses is None:
-            known = [row["address"] for row in refresh_addresses()]  # an interface may have come up just now
+            known = [row["address"] for row in refresh_addresses()]
         if host not in known:
             return {}, f"This computer has no network address {host}.", "api_host"
     if merged["api_key"] and not API_KEY_PATTERN.fullmatch(merged["api_key"]):
@@ -182,12 +191,12 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
             return {}, f"{label} must be between {MIN_PORT} and 65535.", key
     if merged["api_port"] == merged["station_port"]:
         return {}, "The API and the dashboard need different ports.", "api_port"
-    if not DEFAULT_DRAFT_TOKENS <= merged["draft_tokens"] <= MAX_DRAFT_TOKENS:
-        return {}, f"Draft tokens must be between {DEFAULT_DRAFT_TOKENS} and {MAX_DRAFT_TOKENS}.", "draft_tokens"
+    if merged["weights"] not in WEIGHT_PROFILES:
+        return {}, "Choose Gittensor NVFP4 or gdnfp4.", "weights"
+    if merged["spec"] not in SPEC_PROFILES:
+        return {}, "Choose DSpine, DFlash2 or Off.", "spec"
     if not 1 <= merged["slots"] <= MAX_SLOTS:
         return {}, f"Between 1 and {MAX_SLOTS} requests at the same time.", "slots"
-    if not 0 <= merged["ram_cache_gib"] <= MAX_RAM_CACHE_GIB:
-        return {}, f"Between 0 (off) and {MAX_RAM_CACHE_GIB} GiB.", "ram_cache_gib"
     if merged["close_action"] not in ("stop", "keep"):
         return {}, "Choose what happens when the window closes.", "close_action"
     if merged["kv_cache"] not in KV_CACHE_TYPES:
@@ -195,7 +204,7 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
     agents = merged["agents"]
     if any(agent not in AGENT_IDS for agent in agents) or len(set(agents)) != len(agents):
         return {}, "Choose agents from the list.", "agents"
-    merged["agents"] = [agent for agent in AGENT_IDS if agent in agents]  # one order, so a save compares equal
+    merged["agents"] = [agent for agent in AGENT_IDS if agent in agents]
     for key in ("extra_args", "extra_env"):
         if len(merged[key]) > MAX_TEXT or "\n" in merged[key] or "\r" in merged[key]:
             return {}, f"One line, at most {MAX_TEXT} characters.", key

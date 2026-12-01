@@ -39,8 +39,14 @@ class MockState:
         self.lock = threading.Lock()
         self.ready = False
         self.running = 0
+        self.waiting = 0
         self.active_pages = 0
         self.ckpt_pages = 0
+        self.checkpoints = 0
+        self.evicted = 0
+        self.busy_s = 0.0
+        self.target_seqs = 2 if subagent_context > 0 else 1
+        self.active_seqs: list[dict] = []
         self.prompt_tokens = 0
         self.cached_tokens = 0
         self.reusable_tokens = 0
@@ -83,11 +89,13 @@ class MockState:
         drafted: int,
         accepted: int,
         reason: str = "stop",
+        count_prefill: bool = True,
     ) -> None:
         with self.lock:
             self.cached_tokens += cached
             self.reusable_tokens += prompt
-            self.prefill_tokens += max(0, prompt - cached)
+            if count_prefill:
+                self.prefill_tokens += max(0, prompt - cached)
             self.finished[reason] = self.finished.get(reason, 0) + 1
             self.log_n += 1
             total = ttft + decode
@@ -100,6 +108,7 @@ class MockState:
                 "ttft": round(ttft, 4),
                 "prefill_s": round(prefill, 4),
                 "decode_s": round(decode, 4),
+                "queued": 0.0,
                 "total": round(total, 4),
                 "steps": steps,
                 "drafted": drafted,
@@ -117,7 +126,7 @@ class MockState:
             free_pages = max(0, POOL_PAGES - self.active_pages - self.ckpt_pages)
             lines = [
                 f"q27:num_requests_running {self.running}",
-                "q27:num_requests_waiting 0",
+                f"q27:num_requests_waiting {self.waiting}",
                 f"q27:prompt_tokens_total {self.prompt_tokens}",
                 f"q27:cached_tokens_total {self.cached_tokens}",
                 f"q27:reusable_tokens_total {self.reusable_tokens}",
@@ -127,6 +136,7 @@ class MockState:
                 f"q27:preemptions_total {self.preemptions}",
                 f"q27:kv_free_pages {free_pages}",
                 f"q27:kv_checkpoint_only_pages {self.ckpt_pages}",
+                f"q27:target_seqs {self.target_seqs}",
             ]
             for reason, value in self.finished.items():
                 lines.append(f'q27:requests_finished_total{{reason="{reason}"}} {value}')
@@ -141,12 +151,19 @@ class MockState:
                 "tick": {
                     "t": time.time(),
                     "engine": "ready" if self.ready else "loading",
+                    "running": self.running,
+                    "waiting": self.waiting,
+                    "target_seqs": self.target_seqs,
+                    "busy_s": round(self.busy_s, 2),
+                    "blocked": None,
+                    "seqs": [dict(seq) for seq in self.active_seqs],
                     "cache": {
                         "pool_pages": POOL_PAGES,
                         "free_pages": free_pages,
                         "checkpoint_only_pages": self.ckpt_pages,
                         "park_pages": 0,
-                        "checkpoints": 1 if self.ckpt_pages else 0,
+                        "checkpoints": self.checkpoints,
+                        "evicted": self.evicted,
                     },
                 },
             }
@@ -155,19 +172,47 @@ class MockState:
 def _workload(state: MockState, speed: float) -> None:
     """Endless fake traffic: a pause, fast prefill, then high-speed q27+DSpine decode."""
     history = 0
+    seq_no = 0
     while True:
-        time.sleep(random.uniform(3.0, 6.0) / speed)
-        fresh = random.randint(1200, 12000)
+        time.sleep(random.uniform(2.5, 5.0) / speed)
+        seq_no += 1
+        fresh = random.randint(2400, 14000)
         prompt = history + fresh
         cached = history
-        prefill = max(fresh / 11000.0, 0.15)
+        prefill = max(fresh / 11000.0, 0.35)
+        role = "subagent" if state.subagent_context > 0 and seq_no % 3 == 0 else "main"
+        rid = f"{'sub' if role == 'subagent' else 'req'}-{seq_no}"
+        req_started = time.time()
+        output = random.randint(450, 2600)
+        # Animate prefill in incremental chunks so live prefill progress and prefill tok/s are visible
+        prefill_steps = max(2, min(6, int(prefill / 0.2)))
+        prefill_added = 0
         with state.lock:
             state.running = 1
             state.active_pages = min(POOL_PAGES, prompt // 64)
-        time.sleep(prefill / speed)
+            state.active_seqs = [{
+                "rid": rid, "state": "running", "phase": "prefill", "role": role,
+                "prompt": prompt, "cached": cached, "fed": cached, "out": 0, "max_new": output,
+                "age": 0.0, "ttft": None, "decode_wall": 0.0, "preempted": 0, "held": False, "images": 0,
+            }]
+        for idx in range(1, prefill_steps + 1):
+            time.sleep((prefill / prefill_steps) / speed)
+            target_fresh = fresh if idx == prefill_steps else int(fresh * idx / prefill_steps)
+            delta_fresh = max(0, target_fresh - prefill_added)
+            prefill_added += delta_fresh
+            fed = cached + prefill_added
+            with state.lock:
+                state.busy_s += prefill / prefill_steps
+                state.prefill_tokens += delta_fresh
+                if state.active_seqs:
+                    state.active_seqs[0]["fed"] = fed
+                    state.active_seqs[0]["age"] = round((time.time() - req_started) * speed, 1)
         with state.lock:
             state.prompt_tokens += prompt
-        output = random.randint(300, 2400)
+            if state.active_seqs:
+                state.active_seqs[0]["phase"] = "decode"
+                state.active_seqs[0]["fed"] = prompt
+                state.active_seqs[0]["ttft"] = round(prefill + 0.04, 2)
         rate = random.uniform(380.0, 560.0)
         started = time.time()
         produced = 0
@@ -181,17 +226,28 @@ def _workload(state: MockState, speed: float) -> None:
             accepted_total += a
             produced += step
             with state.lock:
+                state.busy_s += 0.15
                 state.active_pages = min(POOL_PAGES, (prompt + produced) // 64)
+                if state.active_seqs:
+                    state.active_seqs[0]["out"] = produced
+                    state.active_seqs[0]["age"] = round((time.time() - req_started) * speed, 1)
+                    state.active_seqs[0]["decode_wall"] = round((time.time() - started) * speed, 2)
         decode = max((time.time() - started) * speed, 0.05)
         state.finish(
             prompt, cached, produced,
             ttft=prefill + 0.04, prefill=prefill, decode=decode,
             steps=steps_total, drafted=drafted_total, accepted=accepted_total,
             reason="length" if random.random() < 0.05 else "stop",
+            count_prefill=False,
         )
         with state.lock:
             state.running = 0
+            state.active_seqs = []
+            prev_ckpt = state.ckpt_pages
             state.ckpt_pages = min(POOL_PAGES // 2, (prompt + produced) // 64)
+            state.checkpoints = min(12, max(1, state.checkpoints + 1)) if state.ckpt_pages else 0
+            if prev_ckpt > state.ckpt_pages and state.ckpt_pages > 0:
+                state.evicted += 1
             state.active_pages = 0
         history = min(prompt + produced, state.context - 40000)
         if random.random() < 0.15:

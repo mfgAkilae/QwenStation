@@ -117,7 +117,6 @@ test("save settings and start and stop the mock model from the dashboard", async
   const page = await dashboard(t);
   page.on("dialog", dialog => dialog.accept());
   await page.locator("#openSettings").click();
-  await page.locator("#tab-model").click();
   const slots = page.locator("#slots");
   const original = await slots.inputValue();
   const next = original === "2" ? "3" : "2";
@@ -128,13 +127,14 @@ test("save settings and start and stop the mock model from the dashboard", async
   await page.locator("#settingsSave").click();
   await page.locator("dialog").waitFor({state:"hidden"});
   await page.locator("#openSettings").click();
-  await page.locator("#tab-model").click();
   assert.equal(await slots.inputValue(), next);
   await slots.fill(original);
   await page.locator("#settingsSave").click();
   await page.locator("dialog").waitFor({state:"hidden"});
   await page.locator("#primary").click();
   await page.locator("#stateLabel").filter({hasText:/^Ready$/}).waitFor({timeout:60000});
+  await page.locator("#liveTelemetry").waitFor({state:"visible"});
+  await page.locator("#statsSection").waitFor({state:"visible"});
   await page.locator("#primary").click();
   await page.locator("#stateLabel").filter({hasText:/^Stopped$/}).waitFor({timeout:30000});
 });
@@ -142,7 +142,6 @@ test("save settings and start and stop the mock model from the dashboard", async
 test("enabling main session first bumps slots to 2 and persists subagent context", async t => {
   const page = await dashboard(t);
   await page.locator("#openSettings").click();
-  await page.locator("#tab-model").click();
   await page.locator("#slots").fill("1");
   await page.locator("#mainFirst").check();
   assert.equal(await page.locator("#slots").inputValue(), "2");
@@ -151,7 +150,6 @@ test("enabling main session first bumps slots to 2 and persists subagent context
   await page.locator("#settingsSave").click();
   await page.locator("dialog").waitFor({state:"hidden"});
   await page.locator("#openSettings").click();
-  await page.locator("#tab-model").click();
   assert.equal(await page.locator("#mainFirst").isChecked(), true);
   assert.equal(await page.locator("#slots").inputValue(), "2");
   assert.equal(await page.locator("#subagentContext").inputValue(), "131072");
@@ -162,16 +160,19 @@ test("enabling main session first bumps slots to 2 and persists subagent context
   await page.locator("dialog").waitFor({state:"hidden"});
 });
 
-test("workspace tabs switch between requests, agents, statistics, and log", async t => {
+test("quick setup profiles and collapsed advanced drawer work cleanly", async t => {
   const page = await dashboard(t);
-  await page.locator("#panel-requests").waitFor({state:"visible"});
-  await page.locator("#view-agents").click();
-  await page.locator("#panel-agents").waitFor({state:"visible"});
-  await page.locator("#manageAgents").click();
-  await page.locator("#pane-agents").waitFor({state:"visible"});
+  await page.locator("#openSettings").click();
+  assert.equal(await page.locator("#advancedSection").evaluate(el => el.open), false);
+  await page.locator("#presetQuality").click();
+  assert.equal(await page.locator("#weights").inputValue(), "gdnfp4");
+  assert.equal(await page.locator("#kvCache").inputValue(), "fp8");
+  assert.equal(await page.locator("#precisionBoost").inputValue(), "decode");
+  assert.match(await page.locator("#extraEnv").inputValue(), /Q27_ACT_A4X2=decode/);
+  await page.locator("#presetMulti").click();
+  assert.equal(await page.locator("#mainFirst").isChecked(), true);
+  assert.equal(await page.locator("#slots").inputValue(), "2");
+  assert.equal(await page.locator("#precisionBoost").inputValue(), "");
   await page.locator("#settingsCancel").click();
-  await page.locator("#view-stats").click();
-  await page.locator("#panel-stats").waitFor({state:"visible"});
-  await page.locator("#view-log").click();
-  await page.locator("#panel-log").waitFor({state:"visible"});
+  await page.locator("dialog").waitFor({state:"hidden"});
 });

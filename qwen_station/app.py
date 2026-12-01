@@ -142,11 +142,14 @@ class Station:
                     supervisor.external_gone()
         card = self.gpu.latest
         fresh = card is not None and time.time() - card.get("t", 0) < 5
+        kv_pool = live.get("kv_pool") if live else None
         sample = {
             "t": round(time.time(), 3),
             "tps": live["tps"] if live else None,
+            "prefill_tps": live["prefill_tps"] if live else None,
             "running": live["running"] if live else None,
             "kv": live["kv"] if live else None,
+            "kv_cache": kv_pool["cache_pct"] if kv_pool else None,
             "util": card["util"] if fresh else None,
             "vram": card["mem_used"] if fresh else None,
             "power": card["power"] if fresh else None,

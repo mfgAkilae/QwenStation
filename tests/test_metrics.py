@@ -243,6 +243,60 @@ class Q27MetricsTests(unittest.TestCase):
         self.assertEqual(tracker.requests[0]["decode_s"], 0.1)
         self.assertEqual(tracker.totals()["averages"]["decode_tps"], 500.0)  # 1050 / 2.1 s
 
+    def test_q27_live_telemetry_kv_pool_seqs_prefill_and_queue(self):
+        tracker = metrics.Tracker()
+        base_prom = self.q27_text(running=2, waiting=1, prompt=12000, gen=100) + "q27:prefill_tokens_total 4000\n"
+        ui_live = {
+            "tick": {
+                "busy_s": 12.5,
+                "target_seqs": 2,
+                "blocked": "kv",
+                "cache": {
+                    "pool_pages": 1000, "free_pages": 500, "checkpoint_only_pages": 250,
+                    "checkpoints": 3, "evicted": 1,
+                },
+                "seqs": [
+                    {"rid": "req-1", "state": "running", "phase": "decode", "role": "main",
+                     "prompt": 8000, "cached": 4000, "fed": 8000, "out": 120, "max_new": 512,
+                     "age": 1.2, "ttft": 0.35, "decode_wall": 0.4, "preempted": 0, "held": False, "images": 0},
+                    {"rid": "sub-2", "state": "parked", "phase": "prefill", "role": "subagent",
+                     "prompt": 4000, "cached": 1000, "fed": 2500, "out": 0, "max_new": 1024,
+                     "age": 0.8, "ttft": None, "decode_wall": 0.0, "preempted": 1, "held": True, "images": 1},
+                ],
+            },
+            "log": [],
+        }
+        snap1 = metrics.extract(metrics.parse_prometheus(base_prom), ui_state=ui_live)
+        live1 = tracker.update(snap1, now=200.0)
+        self.assertEqual(live1["kv"], 0.25)
+        self.assertEqual(live1["kv_pool"]["pool_tokens"], 64000)
+        self.assertEqual(live1["kv_pool"]["active_tokens"], 16000)
+        self.assertEqual(live1["kv_pool"]["cache_tokens"], 16000)
+        self.assertEqual(live1["kv_pool"]["free_tokens"], 32000)
+        self.assertEqual((live1["kv_pool"]["checkpoints"], live1["kv_pool"]["evicted"]), (3, 1))
+        self.assertEqual((live1["busy_s"], live1["target_seqs"], live1["blocked"]), (12.5, 2, "kv"))
+        self.assertEqual(len(live1["seqs"]), 2)
+        self.assertEqual((live1["seqs"][0]["role"], live1["seqs"][1]["role"]), ("main", "subagent"))
+        self.assertEqual((live1["seqs"][1]["preempted"], live1["seqs"][1]["images"]), (1, 1))
+
+        # Second tick advances prefill_tokens by 8000 in 2 s -> live prefill_tps = 4000 tok/s + queued record.
+        prom2 = self.q27_text(running=0, waiting=0, prompt=20000, cached=4000, reusable=20000, gen=600, stop=1) + "q27:prefill_tokens_total 12000\n"
+        ui_done = {
+            "tick": {"busy_s": 14.5, "target_seqs": 2, "cache": {"pool_pages": 1000, "free_pages": 750, "checkpoint_only_pages": 250}},
+            "log": [
+                {"n": 1, "t": 202.0, "kind": "done", "rec": {
+                    "prompt_tokens": 12000, "cached_tokens": 4000, "computed_tokens": 8000,
+                    "completion_tokens": 500, "ttft": 0.9, "prefill_s": 0.8, "decode_s": 1.0,
+                    "queued": 0.25, "total": 2.15, "steps": 60, "drafted": 600, "draft_accepted": 440,
+                    "reason": "stop", "decode_tps": 500.0, "prefill_tps": 10000.0,
+                }},
+            ],
+        }
+        live2 = tracker.update(metrics.extract(metrics.parse_prometheus(prom2), ui_state=ui_done), now=202.0)
+        self.assertEqual(live2["prefill_tps"], 4000.0)
+        self.assertEqual(tracker.requests[0]["prefill_tps"], 10000.0)
+        self.assertEqual(tracker.totals()["averages"]["queue_s"], 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

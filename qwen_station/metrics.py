@@ -63,21 +63,71 @@ COUNTER_KEYS = (
 )
 
 
-def _q27_kv_usage(ui_state: dict | None) -> float:
-    """Active KV pool occupancy (0..1) from q27 /ui/state tick.cache."""
+PAGE_TOKENS = 64
+
+
+def _q27_kv_pool(ui_state: dict | None) -> dict | None:
+    """Detailed KV pool breakdown (active, warm prefix cache, free) from q27 /ui/state tick.cache."""
     if not isinstance(ui_state, dict):
-        return 0.0
+        return None
     tick = ui_state.get("tick")
     cache = tick.get("cache") if isinstance(tick, dict) else None
     if not isinstance(cache, dict):
-        return 0.0
-    pool = float(cache.get("pool_pages") or 0)
-    if pool <= 0:
-        return 0.0
-    free = float(cache.get("free_pages") or 0)
-    ckpt = float(cache.get("checkpoint_only_pages") or 0)
-    active = max(0.0, pool - free - ckpt)
-    return min(1.0, active / pool)
+        return None
+    pool_pages = int(cache.get("pool_pages") or 0)
+    if pool_pages <= 0:
+        return None
+    free_pages = max(0, int(cache.get("free_pages") or 0))
+    ckpt_pages = max(0, int(cache.get("checkpoint_only_pages") or 0))
+    active_pages = max(0, pool_pages - free_pages - ckpt_pages)
+    return {
+        "pool_tokens": pool_pages * PAGE_TOKENS,
+        "active_tokens": active_pages * PAGE_TOKENS,
+        "cache_tokens": ckpt_pages * PAGE_TOKENS,
+        "free_tokens": free_pages * PAGE_TOKENS,
+        "active_pct": round(min(1.0, active_pages / pool_pages), 4),
+        "cache_pct": round(min(1.0, ckpt_pages / pool_pages), 4),
+        "checkpoints": int(cache.get("checkpoints") or 0),
+        "evicted": int(cache.get("evicted") or 0),
+    }
+
+
+def _q27_seqs(ui_state: dict | None) -> list[dict]:
+    """Live active and waiting sequences reported by q27 /ui/state tick.seqs."""
+    if not isinstance(ui_state, dict):
+        return []
+    tick = ui_state.get("tick")
+    raw = tick.get("seqs") if isinstance(tick, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for item in raw[:8]:
+        if not isinstance(item, dict):
+            continue
+        out.append({
+            "rid": str(item.get("rid") or ""),
+            "state": str(item.get("state") or "running"),
+            "phase": str(item.get("phase") or "prefill"),
+            "role": str(item.get("role") or "main"),
+            "prompt": int(item.get("prompt") or 0),
+            "cached": int(item.get("cached") or 0),
+            "fed": int(item.get("fed") or 0),
+            "out": int(item.get("out") or 0),
+            "max_new": int(item.get("max_new") or 0),
+            "age": _round(float(item["age"]), 1) if item.get("age") is not None else 0.0,
+            "ttft": _round(float(item["ttft"]), 2) if item.get("ttft") is not None else None,
+            "decode_wall": _round(float(item["decode_wall"]), 2) if item.get("decode_wall") is not None else 0.0,
+            "preempted": int(item.get("preempted") or 0),
+            "held": bool(item.get("held")),
+            "images": int(item.get("images") or 0),
+        })
+    return out
+
+
+def _q27_kv_usage(ui_state: dict | None) -> float:
+    """Active KV pool occupancy (0..1) from q27 /ui/state tick.cache."""
+    pool = _q27_kv_pool(ui_state)
+    return pool["active_pct"] if pool is not None else 0.0
 
 
 def extract_q27(samples, ui_state: dict | None = None) -> dict:
@@ -92,14 +142,23 @@ def extract_q27(samples, ui_state: dict | None = None) -> dict:
     prefix_queries = reusable if reusable is not None and reusable > 0 else prompt
     prefix_hits = cached if cached is not None else 0.0
     generation = number("q27:generation_tokens_total")
+    prefill = number("q27:prefill_tokens_total")
     verify_calls = number("q27:spec_verify_calls_total")
+    kv_pool = _q27_kv_pool(ui_state)
+    tick = ui_state.get("tick") if isinstance(ui_state, dict) and isinstance(ui_state.get("tick"), dict) else {}
 
     snapshot: dict = {
         "engine": "q27",
         "running": number("q27:num_requests_running"),
         "waiting": number("q27:num_requests_waiting"),
-        "kv_usage": _q27_kv_usage(ui_state),
+        "kv_usage": kv_pool["active_pct"] if kv_pool else 0.0,
+        "kv_pool": kv_pool,
+        "seqs": _q27_seqs(ui_state),
+        "blocked": tick.get("blocked"),
+        "busy_s": float(tick.get("busy_s") or 0.0),
+        "target_seqs": int(tick.get("target_seqs") or number("q27:target_seqs") or 0),
         "prompt_tokens": prompt,
+        "prefill_tokens": prefill,
         "generation_tokens": generation,
         "cached_tokens": cached,
         "prefix_queries": prefix_queries,
@@ -192,6 +251,8 @@ def _empty_q27_totals() -> dict:
         "ttft_count": 0,
         "prefill_sum": 0.0,
         "decode_sum": 0.0,
+        "queue_sum": 0.0,
+        "queue_count": 0,
         "e2e_sum": 0.0,
         "e2e_count": 0,
         "steps": 0,
@@ -211,6 +272,7 @@ class Tracker:
         self._previous: dict | None = None
         self._mark: dict | None = None  # counters at the last finished request
         self._window: deque[tuple[float, float]] = deque()
+        self._prefill_window: deque[tuple[float, float]] = deque()
         self._activity = "idle"
         self._activity_since = time.time()
         self.latest: dict | None = None
@@ -221,6 +283,7 @@ class Tracker:
         self._previous = None
         self._mark = None
         self._window.clear()
+        self._prefill_window.clear()
         self.latest = None
         self._q27_seen_n = 0
         self._q27_totals = _empty_q27_totals()
@@ -256,6 +319,10 @@ class Tracker:
             decode_tps = rec.get("decode_tps")
             if decode_tps is None and decode_s > 0 and output > 0:
                 decode_tps = output / decode_s
+            prefill_tps = rec.get("prefill_tps")
+            if prefill_tps is None and prefill_s > 0 and computed > 0:
+                prefill_tps = computed / prefill_s
+            queued = rec.get("queued")
 
             self.request_seq += 1
             self.requests.appendleft({
@@ -270,6 +337,7 @@ class Tracker:
                 "decode_s": _round(decode_s) if decode_s > 0 else None,
                 "e2e_s": _round(total_s) if total_s > 0 else None,
                 "decode_tps": _round(float(decode_tps), 1) if decode_tps is not None else None,
+                "prefill_tps": _round(float(prefill_tps), 0) if prefill_tps is not None else None,
                 "accept_rate": _round(_ratio(accepted, drafted), 4),
                 "finish": {reason: 1},
             })
@@ -284,6 +352,9 @@ class Tracker:
                 acc["ttft_count"] += 1
             acc["prefill_sum"] += prefill_s
             acc["decode_sum"] += decode_s
+            if queued is not None:
+                acc["queue_sum"] += max(0.0, float(queued))
+                acc["queue_count"] += 1
             if total_s > 0:
                 acc["e2e_sum"] += total_s
                 acc["e2e_count"] += 1
@@ -298,6 +369,7 @@ class Tracker:
                                         and snapshot[key] < previous[key] for key in COUNTER_KEYS):
             previous = None  # the server restarted: counters began again at zero
             self._window.clear()
+            self._prefill_window.clear()
             self._q27_seen_n = 0
             self._q27_totals = _empty_q27_totals()
         if previous is None or self._mark is None:
@@ -309,6 +381,14 @@ class Tracker:
         span = now - oldest_time
         speed = (snapshot["generation_tokens"] - oldest_tokens) / span if span > 0 else 0.0
         generated = snapshot["generation_tokens"] - previous["generation_tokens"] if previous else 0.0
+
+        prefill_counter = float(snapshot.get("prefill_tokens") or 0.0)
+        self._prefill_window.append((now, prefill_counter))
+        while len(self._prefill_window) > 2 and now - self._prefill_window[0][0] > self.SPEED_WINDOW_SECONDS:
+            self._prefill_window.popleft()
+        p_t0, p_tok0 = self._prefill_window[0]
+        p_span = now - p_t0
+        prefill_speed = (prefill_counter - p_tok0) / p_span if p_span > 0 else 0.0
 
         if snapshot["running"] > 0:
             # No new token in this tick but some in the last seconds: a pause inside decode, not a prefill.
@@ -333,9 +413,15 @@ class Tracker:
         self.latest = {
             "t": round(now, 3),
             "tps": round(max(speed, 0.0), 1) if snapshot["running"] > 0 or speed > 0 else 0.0,
+            "prefill_tps": round(max(prefill_speed, 0.0), 0) if snapshot["running"] > 0 or prefill_speed > 0 else 0.0,
             "running": int(snapshot["running"]),
             "waiting": int(snapshot["waiting"]),
             "kv": round(snapshot["kv_usage"], 4),
+            "kv_pool": snapshot.get("kv_pool"),
+            "seqs": snapshot.get("seqs") or [],
+            "blocked": snapshot.get("blocked"),
+            "busy_s": round(float(snapshot.get("busy_s") or 0.0), 1),
+            "target_seqs": int(snapshot.get("target_seqs") or 0),
             "activity": self._activity,
             "activity_since": round(self._activity_since, 3),
         }
@@ -431,7 +517,7 @@ class Tracker:
                 "output_tokens": round(output / requests),
                 "decode_tps": _round(_ratio(output, acc["decode_sum"]), 1),
                 "prefill_tps": _round(prefill_tps, 0),
-                "queue_s": None,
+                "queue_s": _round(_ratio(acc["queue_sum"], acc["queue_count"]), 2) if acc["queue_count"] else None,
                 "request_s": _round(_ratio(acc["e2e_sum"], acc["e2e_count"]), 2),
                 "prompt_total": prompt,
                 "output_total": output,

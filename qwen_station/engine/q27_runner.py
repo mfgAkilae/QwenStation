@@ -71,6 +71,7 @@ def _install_worker_main_first(worker_module) -> None:
     orig_submit = sched_cls.submit
     orig_can_prefill = sched_cls.can_prefill
     orig_suspend = sched_cls.suspend
+    orig_stats = getattr(sched_cls, "stats", None)
 
     def seq_init(self, rid, req, now):
         orig_seq_init(self, rid, req, now)
@@ -232,6 +233,18 @@ def _install_worker_main_first(worker_module) -> None:
     sched_cls.pick = pick
     sched_cls._guarded = _guarded
     sched_cls.run = run
+    if orig_stats is not None:
+        def stats_with_role(self):
+            snap = orig_stats(self)
+            seqs = snap.get("seqs") if isinstance(snap, dict) else None
+            if isinstance(seqs, list):
+                for entry in seqs:
+                    if isinstance(entry, dict):
+                        seq_obj = self.by_id.get(entry.get("rid"))
+                        entry["role"] = "subagent" if getattr(seq_obj, "priority", 0) > 0 else "main"
+            return snap
+
+        sched_cls.stats = stats_with_role
 
 
 def run_worker(conn, cfg) -> None:

@@ -1,5 +1,7 @@
 # Qwen Station
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/mfgakilae)
+
 One file that installs and runs Qwen3.8 27B on a single RTX 5090, serves an OpenAI-compatible API and shows
 what the model is doing. For Windows and for Linux.
 

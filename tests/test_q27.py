@@ -639,5 +639,99 @@ class RunnerSubagentTests(unittest.TestCase):
         self.assertEqual((s_comp["temperature"], s_comp["top_p"], s_comp["presence_penalty"]), (1.0, 0.95, 0.0))
 
 
+class SpecializedModelsTests(unittest.TestCase):
+    def test_extra_weight_profiles_metadata_and_validation(self):
+        import re
+        from qwen_station import config, q27_engine, settings, supervisor
+
+        expected = {"whitehat", "huihui", "fleetml", "aeon"}
+        extra_keys = {k for k, v in q27_engine.WEIGHT_PROFILES.items() if v.get("category") == "extra"}
+        self.assertEqual(extra_keys, expected)
+        for key in expected:
+            info = q27_engine.WEIGHT_PROFILES[key]
+            self.assertRegex(info["rev"], re.compile(r"^[0-9a-f]{40}$"))
+            self.assertTrue(info["summary"])
+            self.assertTrue(info["tradeoff"])
+            self.assertIn(key, supervisor.FIT_RESERVE_GIB)
+            merged, err, field = settings.validate(config.Config(mock=True), settings.values(config.Config(mock=True)), {"weights": key})
+            self.assertEqual((err, field), ("", ""))
+            self.assertEqual(merged["weights"], key)
+            self.assertIn(info["short"], config.model_subtitle("nvfp4", "dspine", key))
+        self.assertEqual(supervisor.FIT_RESERVE_GIB["aeon"], 21.4)
+        self.assertEqual(supervisor.FIT_RESERVE_GIB["whitehat"], 17.5)
+
+    def test_switch_model_downloads_and_autostarts_or_blocks_on_low_disk(self):
+        import shutil
+        from qwen_station.app import Station
+        from qwen_station.config import Config
+        from qwen_station.q27_engine import WEIGHT_PROFILES
+
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Config(prefix=folder, config_path=str(Path(folder) / "qwen-station.json"),
+                         autostart=False, register_clients=False, open_window=False)
+            sup = mock.MagicMock()
+            sup.state = "ready"
+            sup.generation = 1
+            sup.log = mock.MagicMock()
+            sup.snapshot.return_value = {
+                "state": "ready", "detail": "", "preset": "262k", "context": 262144,
+                "subagent_context": 0, "subagent_fits": True, "started_at": 0.0, "ready_at": 1.0,
+                "external": False, "warning": "", "error": "", "preflight": [], "gpu_processes": [],
+                "facts": {}, "clients": {},
+            }
+            station = Station(cfg, supervisor=sup)
+
+            # 1. Low disk blocks BEFORE stopping current model or changing config.weights.
+            tiny = shutil._ntuple_diskusage(100_000_000_000, 95_000_000_000, 5_000_000_000)
+            with mock.patch("shutil.disk_usage", return_value=tiny):
+                res = station.switch_model("whitehat")
+            self.assertFalse(res["ok"])
+            self.assertIn("free", res["error"])
+            self.assertEqual(cfg.weights, "gittensor")
+            sup.stop.assert_not_called()
+
+            # 2. With sufficient disk space, missing model triggers setup download + autostart on completion.
+            plenty = shutil._ntuple_diskusage(1_000_000_000_000, 100_000_000_000, 900_000_000_000)
+            started_setup = threading.Event()
+            with mock.patch("shutil.disk_usage", return_value=plenty), \
+                 mock.patch.object(station.setup, "prerequisites", return_value=[]), \
+                 mock.patch.object(station.setup, "check", return_value="needed"), \
+                 mock.patch.object(station.setup, "start", side_effect=lambda loc="": (started_setup.set(), "")[1]) as start_setup:
+                res = station.switch_model("whitehat")
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["action"], "downloading")
+                self.assertEqual(cfg.weights, "whitehat")
+                self.assertTrue(started_setup.wait(5.0))
+                start_setup.assert_called_once()
+                self.assertTrue(station._switch_autostart)
+
+            # Completing setup starts the supervisor even though config.autostart is False.
+            station._on_setup_done()
+            sup.start.assert_called_once()
+            self.assertFalse(station._switch_autostart)
+
+            # 3. Already installed model loads directly without starting setup.
+            sup.reset_mock()
+            sup.state = "stopped"
+            huihui_dir = Path(folder) / "models" / WEIGHT_PROFILES["huihui"]["dir"]
+            huihui_dir.mkdir(parents=True, exist_ok=True)
+            (huihui_dir / "config.json").write_text("{}", encoding="utf-8")
+            (huihui_dir / "model.safetensors").write_bytes(b"1234")
+            started_direct = threading.Event()
+            sup.start.side_effect = lambda *a, **kw: started_direct.set()
+            with mock.patch.object(station.setup, "check", return_value="done"):
+                res2 = station.switch_model("huihui")
+                self.assertTrue(res2["ok"])
+                self.assertEqual(res2["action"], "loading")
+                self.assertTrue(started_direct.wait(5.0))
+
+            # state_json().models reports installed + active accurately.
+            models = {m["id"]: m for m in station.state_json()["models"]}
+            self.assertEqual(len(models), 6)
+            self.assertTrue(models["huihui"]["installed"])
+            self.assertTrue(models["huihui"]["active"])
+            self.assertFalse(models["aeon"]["installed"])
+
+
 if __name__ == "__main__":
     unittest.main()

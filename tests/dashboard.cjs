@@ -179,3 +179,14 @@ test("quick setup profiles and collapsed advanced drawer work cleanly", async t 
   await page.locator("#settingsCancel").click();
   await page.locator("dialog").waitFor({state:"hidden"});
 });
+
+test("specialized models area lists all 4 verified variants and switches cleanly in mock mode", async t => {
+  const page = await dashboard(t);
+  await page.locator("#modelsSection").waitFor({state:"visible"});
+  assert.equal(await page.locator("#extraModels .mcard").count(), 4);
+  const whitehatBtn = page.locator('[data-model-id="whitehat"] [data-switch-model="whitehat"]');
+  await whitehatBtn.click();
+  await page.locator("#activeModelChip").filter({hasText:/Whitehat Cybersecurity/}).waitFor({timeout:15000});
+  await page.locator('#stdModels [data-switch-model="gittensor"]').click();
+  await page.locator("#activeModelChip").filter({hasText:/Gittensor NVFP4/}).waitFor({timeout:15000});
+});

@@ -221,6 +221,39 @@ class Q27Setup:
             return None
         return info if isinstance(info, dict) else None
 
+    def installed_weights(self) -> set[str]:
+        """Set of WEIGHT_PROFILES keys whose checkpoints are completely downloaded on disk."""
+        models = self._models_root()
+        if not models.is_dir():
+            return set()
+        found: set[str] = set()
+        for key, info in WEIGHT_PROFILES.items():
+            try:
+                if q27_engine.is_checkpoint_complete(models / info["dir"]):
+                    found.add(key)
+            except OSError:
+                continue
+        return found
+
+    def disk_check_for_weights(self, weights_key: str) -> str:
+        """Return '' if weights_key is already present or enough disk space is free, else an error message."""
+        profile = WEIGHT_PROFILES[weights_key]
+        if weights_key in self.installed_weights():
+            return ""
+        if q27_engine.find_existing_checkpoint(weights_key) is not None:
+            return ""
+        models = self._models_root()
+        probe = next((p for p in (models, *models.parents) if p.exists()), Path(models.anchor or "/"))
+        try:
+            free = shutil.disk_usage(probe).free
+        except OSError:
+            return f"The storage folder {probe} is not reachable."
+        needed = int(profile["bytes"]) + (1 << 30)  # model download + 1 GiB headroom
+        if free < needed:
+            return (f"Only {free / 1e9:.1f} GB free in {probe}. "
+                    f"{profile['label']} needs about {profile['bytes'] / 1e9:.1f} GB to download.")
+        return ""
+
     def _models_ready(self, prefix: Path) -> bool:
         models = self._models_root(prefix)
         target = models / WEIGHT_PROFILES[self.config.weights]["dir"]

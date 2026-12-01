@@ -204,7 +204,7 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
     if merged["api_port"] == merged["station_port"]:
         return {}, "The API and the dashboard need different ports.", "api_port"
     if merged["weights"] not in WEIGHT_PROFILES:
-        return {}, "Choose Gittensor NVFP4 or gdnfp4.", "weights"
+        return {}, f"Choose one of: {', '.join(WEIGHT_PROFILES)}.", "weights"
     if merged["spec"] not in SPEC_PROFILES:
         return {}, "Choose DSpine, DFlash2 or Off.", "spec"
     if not 1 <= merged["slots"] <= MAX_SLOTS:

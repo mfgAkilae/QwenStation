@@ -30,7 +30,7 @@ def model_subtitle(
 ) -> str:
     kv = KV_CACHE_TYPES.get(kv_cache, kv_cache)
     spec_label = {"dspine": "DSpine", "dflash2": "DFlash2", "none": "no spec"}.get(spec, spec)
-    weight_label = "gdnfp4" if weights == "gdnfp4" else "NVFP4"
+    weight_label = WEIGHT_PROFILES.get(weights, {}).get("short", "NVFP4")
     return f"{weight_label}, {kv} KV, {spec_label} (q27 {Q27_VERSION})"
 
 

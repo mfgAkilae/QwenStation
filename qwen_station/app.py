@@ -56,7 +56,7 @@ class Station:
         self.token = secrets.token_urlsafe(24)
         self.supervisor = supervisor or Supervisor(config)
         self.setup = make_setup(config, self.supervisor.log)
-        self.setup.on_done = self._start_or_idle
+        self.setup.on_done = self._on_setup_done
         self.auto_setup = False  # --setup: start a needed setup without waiting for the click
         self.setup_location = ""
         self.console = False  # --console: print the log to the terminal
@@ -79,6 +79,11 @@ class Station:
         self.pending: dict = {}
         self.after_restart: dict = {}
         self._settings_lock = threading.Lock()
+        self._switch_lock = threading.Lock()
+        self._switch_autostart = False
+        self._switching_to = ""
+        self._mock_installed = {config.weights, "gittensor", "gdnfp4"}
+        self._models_cache: tuple[float, set[str]] = (0.0, set())
         self.supervisor.before_start = self.apply_pending
 
     # ---- polling -----------------------------------------------------------------
@@ -160,10 +165,50 @@ class Station:
 
     # ---- state for the dashboard ---------------------------------------------------
 
+    def _installed_weights(self) -> set[str]:
+        if self.config.mock:
+            return set(self._mock_installed)
+        now = time.monotonic()
+        ts, cached = self._models_cache
+        if now - ts < 2.0 and ts > 0:
+            return set(cached)
+        found = self.setup.installed_weights()
+        self._models_cache = (now, found)
+        return set(found)
+
+    def models_catalog(self, setup_snap: dict) -> list[dict]:
+        installed = self._installed_weights()
+        downloading_active = setup_snap.get("state") == "running"
+        target_step = next((st for st in setup_snap.get("steps", []) if st.get("id") == "target"), None)
+        switching_to = self._switching_to
+        out: list[dict] = []
+        for key, info in WEIGHT_PROFILES.items():
+            is_downloading = downloading_active and self.config.weights == key
+            out.append({
+                "id": key,
+                "label": info["label"],
+                "short": info.get("short", info["label"]),
+                "category": info.get("category", "standard"),
+                "badge": info.get("badge", ""),
+                "tone": info.get("tone", "accent"),
+                "repo": info["repo"],
+                "bytes": int(info["bytes"]),
+                "vram_gib": float(info.get("vram_gib", 15.1)),
+                "summary": info.get("summary", info.get("note", "")),
+                "tradeoff": info.get("tradeoff", ""),
+                "installed": key in installed,
+                "active": self.config.weights == key,
+                "switching": switching_to == key,
+                "downloading": is_downloading,
+                "progress": target_step["progress"] if (is_downloading and target_step) else None,
+            })
+        return out
+
     def state_json(self, since: float = 0.0, log_seq: int = 0, request_seq: int = 0) -> dict:
         supervisor = self.supervisor
         snapshot = supervisor.snapshot()
         ready = snapshot["state"] == "ready"
+        setup_snap = self.setup.snapshot()
         with self._lock:
             samples = [sample for sample in self.samples if sample["t"] > since]
         card = self.gpu.latest
@@ -184,6 +229,7 @@ class Station:
                 "title": MODEL_TITLE,
                 "vision": self.config.vision,
                 "weights": self.config.weights,
+                "weights_label": WEIGHT_PROFILES.get(self.config.weights, {}).get("label", self.config.weights),
                 "spec": self.config.spec,
                 "subtitle": model_subtitle(self.config.kv_cache, self.config.spec, self.config.weights)
                 + (", vision" if self.config.vision else ""),
@@ -194,6 +240,7 @@ class Station:
                 "subagent_context": snapshot["subagent_context"],
                 "subagent_fits": snapshot["subagent_fits"],
             },
+            "models": self.models_catalog(setup_snap),
             "api": {
                 "base_url": self.config.api_base_url,
                 "network_url": settings.network_url(self.config),
@@ -205,7 +252,7 @@ class Station:
             "presets": {name: {key: values[key] for key in ("label", "context", "note")}
                         for name, values in PRESETS.items()},
             **snapshot,
-            "setup": self.setup.snapshot(),
+            "setup": setup_snap,
             "phases": supervisor.phases() if snapshot["state"] in ("starting", "preflight") else [],
             "live": self.tracker.latest if ready else None,
             "totals": self.tracker.totals() if ready else None,
@@ -312,6 +359,85 @@ class Station:
             if not self.config.mock and self.setup.check() == "needed":
                 return  # newly chosen weights or drafter must be downloaded in Setup first
             self.supervisor.start()
+
+    def _on_setup_done(self) -> None:
+        self._models_cache = (0.0, set())
+        with self._switch_lock:
+            autostart = self._switch_autostart
+            self._switch_autostart = False
+            self._switching_to = ""
+        if autostart:
+            if not self.quit_event.is_set():
+                self.supervisor.start()
+            return
+        self._start_or_idle()
+
+    def switch_model(self, weights_key: str) -> dict:
+        """One-click model switch: downloads the checkpoint if missing, then loads it automatically."""
+        if weights_key not in WEIGHT_PROFILES:
+            return {"ok": False, "error": f"Unknown model profile: {weights_key}"}
+        profile = WEIGHT_PROFILES[weights_key]
+        with self._switch_lock:
+            if self.setup.state == "running":
+                return {"ok": False, "error": "A model download is already running. Cancel it first."}
+            if self._switching_to:
+                return {"ok": False, "error": "A model switch is already in progress."}
+            if self.config.mock:
+                self._mock_installed.add(weights_key)
+                with self._settings_lock:
+                    self.config.weights = weights_key
+                    self.pending.pop("weights", None)
+                self.supervisor.log.add(f"--- Switching model to {profile['label']}", "step")
+                threading.Thread(target=self.restart_model, name="model-switch", daemon=True).start()
+                return {"ok": True, "action": "loading", "weights": weights_key}
+
+            installed = weights_key in self.setup.installed_weights()
+            if not installed:
+                disk_err = self.setup.disk_check_for_weights(weights_key)
+                if disk_err:
+                    return {"ok": False, "error": disk_err}
+                blocked = [check for check in self.setup.prerequisites() if check["blocking"] and not check["ok"]]
+                if blocked:
+                    return {"ok": False, "error": "; ".join(f"{c['label']}: {c['detail']}" for c in blocked)}
+
+            try:
+                save_settings({"weights": weights_key}, self.settings_file)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": f"The settings file could not be written: {exc}"}
+
+            with self._settings_lock:
+                self.config.weights = weights_key
+                self.pending.pop("weights", None)
+            self._models_cache = (0.0, set())
+            self._switching_to = weights_key
+            self.supervisor.log.add(f"--- Switching model to {profile['label']} ({profile['repo']})", "step")
+
+        def _worker() -> None:
+            try:
+                if self._model_busy():
+                    self.supervisor.stop()
+                    self.quit_event.wait(1.5)
+                if self.quit_event.is_set():
+                    return
+                self.apply_pending()
+                self._models_cache = (0.0, set())
+                if self.setup.check() == "needed":
+                    with self._switch_lock:
+                        self._switch_autostart = True
+                    error = self.setup.start(self.setup.default_location())
+                    if error:
+                        with self._switch_lock:
+                            self._switch_autostart = False
+                        self.supervisor.log.add(f"Model download could not start: {error}", "error")
+                else:
+                    self.supervisor.start()
+            finally:
+                with self._switch_lock:
+                    if self._switching_to == weights_key:
+                        self._switching_to = ""
+
+        threading.Thread(target=_worker, name="model-switch", daemon=True).start()
+        return {"ok": True, "action": "loading" if installed else "downloading", "weights": weights_key}
 
     @property
     def url(self) -> str:
@@ -612,6 +738,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             threading.Thread(target=station.restart_model, name="restart", daemon=True).start()
             self._json(200, {"ok": True})
+        elif url.path == "/api/model/switch":
+            weights_key = str(payload.get("weights") or "").strip()
+            self._json(200, station.switch_model(weights_key))
         elif url.path == "/api/quit":
             self._json(200, {"ok": True})
             station.quit_event.set()

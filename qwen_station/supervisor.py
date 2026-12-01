@@ -32,11 +32,12 @@ LAN_STATE = "setup-qwen-lan.state.json"
 VRAM_TOLERANCE_MIB = 2048  # only used when fit_context is off
 
 # Measured on RTX 5090 (q27 v0.8.1):
-# - Gittensor NVFP4 weights (15.05 GiB) + sequence state (0.69 GiB) + activations (1.38 GiB) + CUDA context/margin ~= 17.5 GiB
+# - Standard NVFP4 weights (15.05 GiB) + sequence state (0.69 GiB) + activations (1.38 GiB) + CUDA margin ~= 17.5 GiB
 # - gdnfp4 weights (16.2 GiB) + state + activations + margin ~= 18.8 GiB
+# - AEON Mixed FP8+NVFP4 weights (18.87 GiB) + state + activations + margin ~= 21.4 GiB
 # - Vision tower streams from pinned host RAM (VISION=host), costing 0.0 GiB VRAM.
 # - KV cache capacity: ~58,000 tokens/GiB in NVFP4, ~33,000 tokens/GiB in FP8.
-FIT_RESERVE_GIB = {"gittensor": 17.5, "gdnfp4": 18.8}
+FIT_RESERVE_GIB = {key: float(info.get("reserve_gib", 17.5)) for key, info in WEIGHT_PROFILES.items()}
 KV_CALIBRATION = {"nvfp4": (0.8, 58000), "fp8": (0.8, 33000)}
 KV_MARGIN = 1.04
 MIN_FIT_CONTEXT = 32768
@@ -677,7 +678,7 @@ class Supervisor:
 
     def refresh_clients(self, write: bool) -> None:
         preset = self.effective_preset()
-        variant = "gdnfp4" if self.config.weights == "gdnfp4" else ""
+        variant = "" if self.config.weights == "gittensor" else WEIGHT_PROFILES.get(self.config.weights, {}).get("short", self.config.weights)
         result = clients.register_all(self.config.api_base_url, preset["context"], self.config.slots,
                                       dry_run=not write, variant=variant,
                                       api_key=self.config.api_key, key_file=data_dir() / KEY_FILE,

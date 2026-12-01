@@ -161,3 +161,17 @@ test("enabling main session first bumps slots to 2 and persists subagent context
   await page.locator("#settingsSave").click();
   await page.locator("dialog").waitFor({state:"hidden"});
 });
+
+test("workspace tabs switch between requests, agents, statistics, and log", async t => {
+  const page = await dashboard(t);
+  await page.locator("#panel-requests").waitFor({state:"visible"});
+  await page.locator("#view-agents").click();
+  await page.locator("#panel-agents").waitFor({state:"visible"});
+  await page.locator("#manageAgents").click();
+  await page.locator("#pane-agents").waitFor({state:"visible"});
+  await page.locator("#settingsCancel").click();
+  await page.locator("#view-stats").click();
+  await page.locator("#panel-stats").waitFor({state:"visible"});
+  await page.locator("#view-log").click();
+  await page.locator("#panel-log").waitFor({state:"visible"});
+});

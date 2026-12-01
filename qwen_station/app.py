@@ -27,6 +27,7 @@ from .config import (
     MODEL_ID,
     MODEL_TITLE,
     PRESETS,
+    SUBAGENT_MODEL_ID,
     Config,
     data_dir,
     load_config,
@@ -186,6 +187,9 @@ class Station:
                 "kv_cache": self.config.kv_cache,
                 "context": snapshot["context"],
                 "max_seqs": self.config.slots,
+                "subagent_id": SUBAGENT_MODEL_ID,
+                "subagent_context": snapshot["subagent_context"],
+                "subagent_fits": snapshot["subagent_fits"],
             },
             "api": {
                 "base_url": self.config.api_base_url,
@@ -233,6 +237,7 @@ class Station:
             "platform": self.setup.platform,
             "mode": self.config.mode,
             "model": MODEL_ID,
+            "subagent_model": SUBAGENT_MODEL_ID,
             "weights_options": [{"id": key, "label": info["label"], "note": info["note"]}
                                 for key, info in WEIGHT_PROFILES.items()],
             "spec_options": [{"id": key, "label": info["label"], "note": info["note"]}
@@ -667,6 +672,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="KV cache dtype: nvfp4 (default) or fp8")
     parser.add_argument("--slots", type=int, dest="slots",
                         help="Concurrent request slots (1..8, default 1)")
+    parser.add_argument("--main-first", action=argparse.BooleanOptionalAction, default=None,
+                        help="Prioritize the main session and give subagents their own model alias and context window")
+    parser.add_argument("--subagent-context", type=int, dest="subagent_context",
+                        help="Subagent context window in tokens (0 = auto, or 32768..262144)")
     parser.add_argument("--vision", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable or disable host-streamed vision support (default: enabled)")
     parser.add_argument("--keep", action="store_const", const="keep", dest="close_action", default=None,
@@ -706,7 +715,8 @@ def main(argv: list[str] | None = None) -> int:
             for key in (
                 "preset", "weights", "spec", "lan", "api_host", "station_port", "api_port",
                 "autostart", "open_window", "close_action", "mock", "extra_args", "model_base",
-                "extra_env", "fit_context", "vision", "slots", "kv_cache", "register_clients", "agents",
+                "extra_env", "fit_context", "vision", "slots", "main_first", "subagent_context",
+                "kv_cache", "register_clients", "agents",
             )
         }
         config = load_config(args.config, overrides)

@@ -163,9 +163,9 @@ class AgentTests(unittest.TestCase):
         self.pi.parent.mkdir()
 
     def register(self, agents=clients.AGENT_IDS, **options):
-        return clients.register_all(URL, options.pop("context", 196608), 1, opencode_file=self.opencode,
-                                    pi_file=self.pi, agents=agents, deepseek_dir=self.dsh,
-                                    copilot_folders=[self.vscode], t3_dir=self.t3, **options)
+        return clients.register_all(URL, options.pop("context", 196608), options.pop("max_seqs", 1),
+                                    opencode_file=self.opencode, pi_file=self.pi, agents=agents,
+                                    deepseek_dir=self.dsh, copilot_folders=[self.vscode], t3_dir=self.t3, **options)
 
     def provider(self):
         entries = yaml.safe_load(self.patch_file.read_text(encoding="utf-8"))
@@ -280,6 +280,39 @@ class AgentTests(unittest.TestCase):
         self.assertEqual({entry["status"] for entry in result.values()}, {"off"})
         self.assertEqual([path.read_bytes() for path in files], written)  # nothing removed, nothing changed
         self.assertEqual(list(result), list(clients.AGENT_IDS))
+
+    def test_main_session_first_adds_a_subagent_model_that_then_stays(self):
+        sub = "qwen38-gittensor-dflash-subagent"
+        self.patch_file.write_text(DSH_PATCH, encoding="utf-8")
+        # Off initially: only the main model is registered.
+        self.register()
+        self.assertNotIn(sub, json.loads(self.opencode.read_text("utf-8"))["provider"]["vllm"]["models"])
+
+        # On: every agent gets the subagent model with its own context window.
+        result = self.register(max_seqs=2, subagent=131072)
+        self.assertTrue(all(entry["status"] == "ok" for entry in result.values()))
+        oc_models = json.loads(self.opencode.read_text("utf-8"))["provider"]["vllm"]["models"]
+        self.assertEqual(oc_models[sub]["limit"]["context"], 131072)
+        self.assertIn("subagent", oc_models[sub]["name"])
+
+        pi_models = json.loads(self.pi.read_text("utf-8"))["providers"]["vllm"]["models"]
+        pi_sub = next(item for item in pi_models if item["id"] == sub)
+        self.assertEqual(pi_sub["contextWindow"], 131072)
+        self.assertIn("131K", pi_sub["name"])
+
+        dsh_text = self.patch_file.read_text("utf-8")
+        self.assertIn(f"id: {sub}", dsh_text)
+        self.assertIn("contextWindow: 131072", dsh_text)
+
+        cop_models = json.loads((self.vscode / "chatLanguageModels.json").read_text("utf-8"))[0]["models"]
+        cop_sub = next(item for item in cop_models if item["id"] == sub)
+        self.assertEqual(cop_sub["contextWindow"], 131072)
+
+        # Off again: the subagent entry stays so user subagent configs never break, updated to full context.
+        self.register(max_seqs=1, subagent=0)
+        oc_models_after = json.loads(self.opencode.read_text("utf-8"))["provider"]["vllm"]["models"]
+        self.assertEqual(oc_models_after[sub]["limit"]["context"], 196608)
+        self.assertIn(f"id: {sub}", self.patch_file.read_text("utf-8"))
 
     def test_the_default_paths_are_not_the_real_home(self):
         # tests/isolation.py moved every home folder; a forgotten path in a test lands there.

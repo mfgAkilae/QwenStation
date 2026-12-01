@@ -15,7 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .config import MODEL_ID
+from .config import MODEL_ID, SUBAGENT_MODEL_ID
 
 POOL_PAGES = 7010  # 448,640 tokens (64 tokens/page)
 
@@ -32,8 +32,9 @@ STARTUP = (
 
 
 class MockState:
-    def __init__(self, context: int, api_key: str = "") -> None:
+    def __init__(self, context: int, api_key: str = "", subagent_context: int = 0) -> None:
         self.context = context
+        self.subagent_context = subagent_context
         self.api_key = api_key
         self.lock = threading.Lock()
         self.ready = False
@@ -233,8 +234,12 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self._send(401, b'{"error":{"message":"Invalid or missing API key."}}')
                 return
-            card = {"id": MODEL_ID, "object": "model", "owned_by": "local", "max_model_len": self.state.context}
-            self._send(200, json.dumps({"object": "list", "data": [card]}).encode())
+            sub_ctx = min(self.state.subagent_context, self.state.context) if self.state.subagent_context > 0 else self.state.context
+            cards = [
+                {"id": MODEL_ID, "object": "model", "owned_by": "local", "max_model_len": self.state.context},
+                {"id": SUBAGENT_MODEL_ID, "object": "model", "owned_by": "local", "max_model_len": sub_ctx},
+            ]
+            self._send(200, json.dumps({"object": "list", "data": cards}).encode())
         elif path == "/mock/last-request":
             self._send(200, json.dumps(self.state.last_request).encode())
         else:
@@ -261,8 +266,9 @@ class _Handler(BaseHTTPRequestHandler):
         steps, drafted, accepted = self.state.generate(3)
         self.state.finish(prompt, 0, 3, ttft=0.03, prefill=0.02, decode=0.01,
                           steps=steps, drafted=drafted, accepted=accepted)
+        req_model = payload.get("model") if isinstance(payload.get("model"), str) and payload.get("model") else MODEL_ID
         usage = {"prompt_tokens": prompt, "completion_tokens": 3, "total_tokens": prompt + 3}
-        base = {"id": "chatcmpl-mock", "created": int(time.time()), "model": MODEL_ID}
+        base = {"id": "chatcmpl-mock", "created": int(time.time()), "model": req_model}
         if payload.get("stream"):
             chunks = [
                 {**base, "object": "chat.completion.chunk",
@@ -290,7 +296,11 @@ def serve(port: int, speed: float = 1.0, context: int = 262144, traffic: bool = 
             except OSError:
                 pass
 
-    state = MockState(context, api_key=os.environ.get("QWEN_STATION_API_KEY", "").strip())
+    try:
+        sub_ctx = max(0, int(os.environ.get("QWEN_STATION_SUBAGENT_CONTEXT", "0") or "0"))
+    except ValueError:
+        sub_ctx = 0
+    state = MockState(context, api_key=os.environ.get("QWEN_STATION_API_KEY", "").strip(), subagent_context=sub_ctx)
     failure = os.environ.get("QWEN_STATION_MOCK_FAIL", "")
     handler = type("Handler", (_Handler,), {"state": state})
     try:

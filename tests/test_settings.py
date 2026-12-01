@@ -283,5 +283,83 @@ class ApiKeyTests(TempData):
         self.assertEqual(json.loads(pi.read_text(encoding="utf-8"))["providers"]["vllm"]["apiKey"], self.KEY)
 
 
+class MainSessionFirstTests(TempData):
+    """Main session first: full context and priority for main, dedicated context window for subagents."""
+
+    def preflight(self, free_gib, total_gib=31.84, **overrides):
+        config = Config(**{"autostart": False, "open_window": False, "register_clients": False, **overrides})
+        supervisor = Supervisor(config, MockLauncher(config))
+        row = {"index": 0, "name": "NVIDIA GeForce RTX 5090",
+               "mem_total": int(total_gib * 1024), "mem_free": int(free_gib * 1024)}
+        with mock.patch.object(supervisor_module.gpu, "query_once", return_value=[row]), \
+                mock.patch.object(supervisor_module.gpu, "gpu_processes", return_value=[]):
+            supervisor.run_preflight("free")
+        return supervisor.effective_preset()
+
+    def test_main_first_and_subagent_context_settings_validate_and_persist(self):
+        self.assertFalse(Config().main_first)
+        self.assertEqual(Config().subagent_context, 0)
+        self.assertIn("main_first", settings.MODEL_KEYS)
+        self.assertIn("subagent_context", settings.MODEL_KEYS)
+        station = self.station()
+        station.supervisor.state = "ready"
+        result = station.save_settings({"slots": 2, "main_first": True, "subagent_context": 131072})
+        self.assertEqual(result["pending"], ["main_first", "slots", "subagent_context"])
+        self.assertEqual(settings.validate(Config(), settings.values(Config()), {"main_first": "yes"}, [])[2],
+                         "main_first")
+        self.assertEqual(settings.validate(Config(), settings.values(Config()), {"subagent_context": 1000}, [])[2],
+                         "subagent_context")
+        self.assertEqual(settings.validate(Config(), settings.values(Config()), {"subagent_context": 98304}, [])[1], "")
+
+    def test_subagents_get_room_beside_main_or_explicit_cap(self):
+        # Desktop RTX 5090 (~26.6 GiB free of 31.84 GiB, NVFP4 KV): ~160K fits cleanly beside full 262K main.
+        desktop = self.preflight(26.6, slots=2, main_first=True)
+        self.assertTrue(150000 < desktop["subagent_context"] < 175000, desktop["subagent_context"])
+        self.assertEqual(desktop["subagent_context"] % 1024, 0)
+        self.assertTrue(desktop["subagent_fits"])
+
+        # Explicit cap of 98K fits comfortably on desktop NVFP4.
+        capped = self.preflight(26.6, slots=2, main_first=True, subagent_context=98304)
+        self.assertEqual((capped["subagent_context"], capped["subagent_fits"]), (98304, True))
+
+        # Tight FP8 KV on desktop: subagent clamps to 65K minimum and reports fits=False.
+        fp8 = self.preflight(26.6, slots=2, main_first=True, kv_cache="fp8")
+        self.assertEqual((fp8["subagent_context"], fp8["subagent_fits"]), (65536, False))
+
+        # Inactive with 1 slot or when main_first is off.
+        self.assertNotIn("subagent_context", self.preflight(26.6, slots=1, main_first=True))
+        self.assertNotIn("subagent_context", self.preflight(26.6, slots=2, main_first=False))
+
+    def test_launcher_environment_and_dashboard_expose_subagent_config(self):
+        preset = self.preflight(26.6, slots=2, main_first=True, subagent_context=131072)
+        launcher = Q27Launcher(Config(prefix=str(self.home), slots=2, main_first=True, subagent_context=131072))
+        env = launcher.environment(preset)
+        self.assertEqual(env["QWEN_STATION_SUBAGENT_MODEL"], config_module.SUBAGENT_MODEL_ID)
+        self.assertEqual(env["QWEN_STATION_MAIN_FIRST"], "1")
+        self.assertEqual(env["QWEN_STATION_SUBAGENT_CONTEXT"], "131072")
+
+        env_off = launcher.environment({"context": 262144})
+        self.assertEqual(env_off["QWEN_STATION_SUBAGENT_MODEL"], config_module.SUBAGENT_MODEL_ID)
+        self.assertEqual(env_off["QWEN_STATION_MAIN_FIRST"], "0")
+        self.assertEqual(env_off["QWEN_STATION_SUBAGENT_CONTEXT"], "0")
+
+        station = self.station(slots=2, main_first=True, subagent_context=98304)
+        model = station.state_json()["model"]
+        self.assertEqual((model["subagent_id"], model["subagent_context"]),
+                         (config_module.SUBAGENT_MODEL_ID, 98304))
+        self.assertEqual(station.settings_json()["subagent_model"], config_module.SUBAGENT_MODEL_ID)
+        self.assertIsNone(self.station(slots=2).state_json()["model"]["subagent_context"])
+
+    def test_runner_path_syncs_updated_bundled_runner(self):
+        engine_dir = self.home / "engine"
+        engine_dir.mkdir()
+        installed = engine_dir / "q27_runner.py"
+        installed.write_text("# stale v3.0.0-q27.1 runner\n", encoding="utf-8")
+        launcher = Q27Launcher(Config(prefix=str(self.home)))
+        resolved = launcher.runner_path()
+        self.assertEqual(resolved, installed)
+        self.assertIn("_install_subagent", installed.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

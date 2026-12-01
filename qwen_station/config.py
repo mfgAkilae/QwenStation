@@ -13,9 +13,14 @@ from pathlib import Path
 from .q27_engine import DEFAULT_SPEC, DEFAULT_WEIGHTS, Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
 
 MODEL_ID = "qwen38-gittensor-dflash"
+# The same loaded model under a second name, for subagents. With "main session first" their requests yield to the main
+# session and use their own context window; without, the alias works like the main model. Costs zero extra VRAM.
+SUBAGENT_MODEL_ID = MODEL_ID + "-subagent"
 MODEL_TITLE = "Qwen3.8 27B"
 KV_CACHE_TYPES = {"nvfp4": "NVFP4", "fp8": "FP8"}
 DEFAULT_KV_CACHE = "nvfp4"
+MIN_SUBAGENT_CONTEXT_LIMIT = 32768
+MAX_SUBAGENT_CONTEXT_LIMIT = 262144
 
 
 def model_subtitle(
@@ -83,6 +88,8 @@ class Config:
     fit_context: bool = True  # let q27 shrink max context automatically when VRAM is tight (MAX_TOKENS_FIT=1)
     vision: bool = True  # host-streamed vision tower (VISION=host: 0 VRAM cost, ~1 GB host RAM)
     slots: int = 1  # requests the server works on at the same time (1..8)
+    main_first: bool = False  # with slots > 1: main session keeps full context and goes first; subagents use SUBAGENT_MODEL_ID
+    subagent_context: int = 0  # 0 = auto (room left beside main session); else explicit token limit for subagents
     kv_cache: str = DEFAULT_KV_CACHE  # "nvfp4" or "fp8"
     extra_args: str = ""  # appended to the q27 server command line, for experiments
     model_base: str = ""  # optional folder holding model directories; empty: <prefix>/models
@@ -123,6 +130,12 @@ class Config:
             raise ValueError(f"spec must be one of: {', '.join(SPEC_PROFILES)}")
         if isinstance(self.slots, bool) or not 1 <= self.slots <= MAX_SLOTS:
             raise ValueError(f"slots must be a number from 1 to {MAX_SLOTS}")
+        if not isinstance(self.main_first, bool):
+            raise ValueError("main_first must be true or false")
+        if isinstance(self.subagent_context, bool) or not isinstance(self.subagent_context, int) \
+                or (self.subagent_context != 0
+                    and not MIN_SUBAGENT_CONTEXT_LIMIT <= self.subagent_context <= MAX_SUBAGENT_CONTEXT_LIMIT):
+            raise ValueError(f"subagent_context must be 0 (auto) or between {MIN_SUBAGENT_CONTEXT_LIMIT} and {MAX_SUBAGENT_CONTEXT_LIMIT}")
         if self.close_action not in ("stop", "keep"):
             raise ValueError("close_action must be 'stop' or 'keep'")
         if self.kv_cache not in KV_CACHE_TYPES:
@@ -197,6 +210,8 @@ _FILE_KEYS = {
     "fit_context": bool,
     "vision": bool,
     "slots": int,
+    "main_first": bool,
+    "subagent_context": int,
     "kv_cache": str,
     "extra_args": str,
     "model_base": str,

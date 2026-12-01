@@ -376,6 +376,7 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
     <section class="panel" aria-label="Connect">
       <h2>Use it in your coding agents</h2>
       <div class="clients" id="clients"></div>
+      <p class="hint" id="subagentHint" hidden></p>
       <p class="hint">Reasoning: <code>low</code>, <code>medium</code> or <code>xhigh</code>; this checkpoint knows no other levels. Which agents get the model: Settings, Coding agents.</p>
     </section>
 
@@ -460,6 +461,24 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
         <div class="row" data-key="slots">
           <div><label for="slots">Requests at the same time</label><small>Up to 8 batched request lanes sharing the KV pool. Waiting requests start as soon as the KV pool has room.</small></div>
           <input class="short" id="slots" type="number" inputmode="numeric">
+          <p class="err" hidden></p>
+        </div>
+        <div class="row" data-key="main_first">
+          <div><label for="mainFirst">Main session first (Subagent model)</label><small>For coding agents that spawn subagents. The main session keeps full context and goes first. Subagents use <code>qwen38-gittensor-dflash-subagent</code> on the same loaded model (0 extra VRAM) with their own context window and pause to RAM cache when the main session needs room. Needs at least 2 slots.</small><small class="state" id="mainFirstNow" hidden></small></div>
+          <input class="switch" id="mainFirst" type="checkbox" role="switch">
+          <p class="err" hidden></p>
+        </div>
+        <div class="row" data-key="subagent_context" id="subagentContextRow">
+          <div><label for="subagentContext">Subagent context window</label><small>Auto gives subagents the KV room left beside a full main session (at least 65K). Pick a fixed cap if you want subagents to compact earlier.</small></div>
+          <select id="subagentContext">
+            <option value="0">Auto (beside main)</option>
+            <option value="32768">32K (32,768)</option>
+            <option value="65536">65K (65,536)</option>
+            <option value="98304">98K (98,304)</option>
+            <option value="131072">131K (131,072)</option>
+            <option value="196608">196K (196,608)</option>
+            <option value="262144">262K (262,144)</option>
+          </select>
           <p class="err" hidden></p>
         </div>
         <div class="row">
@@ -632,7 +651,11 @@ function render() {
   setStatus(tone, iconName, label, detail);
   document.title = `${label} · Qwen Station q27`;
   $("title").textContent = s.model.title;
-  $("subtitle").textContent = `${s.model.subtitle} on the RTX 5090, ${nf0.format(s.model.context)} tokens of context, ${s.model.max_seqs === 1 ? "1 slot" : s.model.max_seqs + " slots"}`;
+  const first = s.model.subagent_context ? ", main session first" : "";
+  $("subtitle").textContent = `${s.model.subtitle} on the RTX 5090, ${nf0.format(s.model.context)} tokens of context, ${s.model.max_seqs === 1 ? "1 slot" : s.model.max_seqs + " slots"}${first}`;
+  $("subagentHint").hidden = !s.model.subagent_context;
+  $("subagentHint").innerHTML = s.model.subagent_context ? `Subagents: the model <code>${esc(s.model.subagent_id)}</code>, `
+    + `up to ${nf0.format(s.model.subagent_context)} tokens. The main session on <code>${esc(s.api.model)}</code> goes first.` : "";
   $("baseUrl").textContent = s.api.base_url;
   $("modelId").textContent = s.api.model;
   $("mockTag").hidden = !s.station.mock;
@@ -1240,18 +1263,29 @@ function updateSettings() {
   const own = reach === "one" && host ? host : LOCAL;
   const other = reach === "all" ? settingsData.primary : reach === "one" ? host : "";
   const url = (address) => `<code>http://${esc(address)}:${esc(port)}/v1</code>`;
+  const several = Number($("slots").value) > 1;
   $("connectList").innerHTML = `<dt>On this computer</dt><dd>${url(own)}</dd>`
     + (other ? `<dt>On other devices</dt><dd>${url(other)}</dd>` : "")
     + `<dt>API key</dt><dd>${keyDraft ? `<code>${esc(keyDraft)}</code>` : key ? `The key you copied when it was generated (<code>${esc(hint)}</code>)`
       : "None. A client that insists on one takes <code>local</code>."}</dd>`
-    + `<dt>Model</dt><dd><code>${esc(settingsData.model)}</code></dd>`;
+    + `<dt>Model</dt><dd><code>${esc(settingsData.model)}</code></dd>`
+    + ($("mainFirst").checked && several ? `<dt>Subagents</dt><dd><code>${esc(settingsData.subagent_model)}</code></dd>` : "");
   $("sumApi").textContent = (reach === "local" ? "This computer only" : reach === "all" ? "All networks" : host || "One address")
     + (key ? ", with key" : shared ? ", no key" : "");
-  const several = Number($("slots").value) > 1;
+  const subOn = $("mainFirst").checked && several;
+  $("subagentContextRow").hidden = !subOn;
+  const model = store.state && store.state.model;
+  const now = model && model.subagent_context && subOn;
+  $("mainFirstNow").hidden = !($("mainFirst").checked && (!several || now));
+  $("mainFirstNow").textContent = $("mainFirst").checked && !several
+    ? "Inactive with 1 slot — set Requests at the same time to 2 or more."
+    : now ? `Now: ${nf0.format(model.context)} tokens for the main session, ${nf0.format(model.subagent_context)} for subagents.`
+      + (model.subagent_fits === false ? " While the main session uses most of its context, subagents wait." : "") : "";
   const specLabel = { dspine: "DSpine", dflash2: "DFlash2", none: "no spec" }[$("spec").value] || $("spec").value;
   const wtLabel = $("weights").value === "gdnfp4" ? "gdnfp4" : "NVFP4";
   $("sumModel").textContent = `${wtLabel}, ${$("kvCache").value === "fp8" ? "FP8" : "NVFP4"} KV, ${specLabel}`
     + (several ? `, ${$("slots").value} slots` : "")
+    + (subOn ? ", main session first" : "")
     + ($("vision").checked ? ", vision" : "")
     + ($("autostart").checked ? ", starts with the app" : "");
   $("sumApp").textContent = radio("closeAction") === "keep" ? "Closing keeps the model" : "Closing stops the model";
@@ -1307,6 +1341,12 @@ function fillSettings(data) {
   $("weights").value = v.weights;
   $("spec").value = v.spec;
   $("slots").value = v.slots;
+  $("mainFirst").checked = !!v.main_first;
+  const subSel = $("subagentContext"), subVal = String(v.subagent_context || 0);
+  if (![...subSel.options].some((o) => o.value === subVal)) {
+    subSel.add(new Option(`${nf0.format(Number(subVal))} tokens`, subVal));
+  }
+  subSel.value = subVal;
   $("kvCache").value = v.kv_cache;
   [$("slots").min, $("slots").max] = data.limits.slots;
   for (const id of ["apiPort", "stationPort"]) [$(id).min, $(id).max] = data.limits.port;
@@ -1343,6 +1383,7 @@ async function saveSettings() {
   for (const [key, value] of Object.entries(numbers)) if (value === null) { settingsError(key, "Enter a whole number."); return; }
   const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
     weights: $("weights").value, spec: $("spec").value, kv_cache: $("kvCache").value,
+    main_first: $("mainFirst").checked, subagent_context: Number($("subagentContext").value) || 0,
     fit_context: $("fitContext").checked, vision: $("vision").checked,
     autostart: $("autostart").checked, agents: chosenAgents(), close_action: radio("closeAction"),
     extra_args: $("extraArgs").value, extra_env: $("extraEnv").value };
@@ -1388,6 +1429,10 @@ const edited = () => {
   updateSettings();
 };
 sheet.addEventListener("input", edited);
+$("mainFirst").addEventListener("change", () => {
+  if ($("mainFirst").checked && Number($("slots").value) < 2) $("slots").value = "2";
+  edited();
+});
 $("address").addEventListener("pointerdown", () => { setRadio("reach", "one"); edited(); });  // choosing an address means this option
 $("keyNew").addEventListener("click", () => { keyDraft = newKey(); edited(); });
 $("keyClear").addEventListener("click", () => { keyDraft = keyDraft === undefined ? "" : undefined; edited(); });  // Remove, or Undo

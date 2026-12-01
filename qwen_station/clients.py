@@ -19,7 +19,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .config import AGENT_IDS, KV_CACHE_TYPES, MODEL_ID, OUTPUT_LIMIT
+from .config import AGENT_IDS, KV_CACHE_TYPES, MODEL_ID, OUTPUT_LIMIT, SUBAGENT_MODEL_ID
 from .q27_engine import DEFAULT_SPEC
 
 PROVIDER_ID = "vllm"  # OpenCode and Pi; kept identical to 2.x so existing agent configs work seamlessly
@@ -63,6 +63,13 @@ def model_name(
     spec_label = {"dspine": "DSpine", "dflash2": "DFlash2", "none": "no spec"}.get(spec, spec)
     slots = f" - {max_seqs} slots" if max_seqs > 1 else ""
     return f"{model} - {KV_CACHE_TYPES.get(kv_cache, kv_cache)} KV - {spec_label} - {context // 1000}K (q27 RTX 5090){slots}"
+
+
+def subagent_entry(subagent: int, context: int, present: bool) -> int:
+    """The context to enter for the subagent model, 0 for none. With "main session first" it has its own; once
+    entered the entry stays, since a subagent setting of the user may name it, and while the setting is off the
+    name is the same model with the full context."""
+    return subagent or (context if present else 0)
 
 
 def _home() -> Path:
@@ -172,7 +179,7 @@ def key_reference(key_file: Path | None) -> str:
 
 def apply_opencode(config: dict, base_url: str, context: int, max_seqs: int, variant: str = "",
                    api_key: str = "", key_file: Path | None = None, vision: bool = False, kv_cache: str = "nvfp4",
-                   spec: str = DEFAULT_SPEC) -> dict:
+                   spec: str = DEFAULT_SPEC, subagent: int = 0) -> dict:
     """Enter or update the Qwen3.8 model entry in OpenCode's config."""
     updated = copy.deepcopy(config)
     provider = _child(_child(updated, "provider"), PROVIDER_ID)
@@ -185,7 +192,11 @@ def apply_opencode(config: dict, base_url: str, context: int, max_seqs: int, var
     elif options.get("apiKey") == key_reference(key_file):
         del options["apiKey"]  # the key was removed in the settings; a key the user wrote here stays
     models = _child(provider, "models")
+    sub = subagent_entry(subagent, context, SUBAGENT_MODEL_ID in models)
     _opencode_model(_child(models, MODEL_ID), model_name(context, max_seqs, variant, kv_cache, spec=spec), context, vision)
+    if sub:
+        _opencode_model(_child(models, SUBAGENT_MODEL_ID),
+                        model_name(sub, max_seqs, variant, kv_cache, "subagent", spec=spec), sub, vision)
     return updated
 
 
@@ -212,7 +223,7 @@ def _opencode_model(entry: dict, name: str, context: int, vision: bool) -> None:
 
 def apply_pi(config: dict, base_url: str, context: int, max_seqs: int, variant: str = "",
              api_key: str = "", key_file: Path | None = None, vision: bool = False, kv_cache: str = "nvfp4",
-             spec: str = DEFAULT_SPEC) -> dict:
+             spec: str = DEFAULT_SPEC, subagent: int = 0) -> dict:
     updated = copy.deepcopy(config)
     updated.setdefault("$schema", "https://pi.dev/schemas/models.schema.json")
     provider = _child(_child(updated, "providers"), PROVIDER_ID)
@@ -236,7 +247,11 @@ def apply_pi(config: dict, base_url: str, context: int, max_seqs: int, variant: 
         provider["models"] = models
     if not isinstance(models, list):
         raise ValueError("'models' must be a list")
+    sub = subagent_entry(subagent, context, _listed(models, SUBAGENT_MODEL_ID) is not None)
     _pi_model(_entry(models, MODEL_ID), model_name(context, max_seqs, variant, kv_cache, spec=spec), context, vision)
+    if sub:
+        _pi_model(_entry(models, SUBAGENT_MODEL_ID),
+                  model_name(sub, max_seqs, variant, kv_cache, "subagent", spec=spec), sub, vision)
     return updated
 
 
@@ -269,7 +284,7 @@ def _pi_model(entry: dict, name: str, context: int, vision: bool) -> None:
 
 def apply_copilot(groups: list, base_url: str, context: int, max_seqs: int, variant: str = "",
                   api_key: str = "", key_file: Path | None = None, vision: bool = False, kv_cache: str = "nvfp4",
-                  spec: str = DEFAULT_SPEC) -> list:
+                  spec: str = DEFAULT_SPEC, subagent: int = 0) -> list:
     """VS Code's chatLanguageModels.json: a list of provider groups. Ours is a "Custom Endpoint" group."""
     updated = copy.deepcopy(groups)
     group = next((item for item in updated if isinstance(item, dict) and item.get("name") == OWN_PROVIDER_NAME
@@ -282,8 +297,12 @@ def apply_copilot(groups: list, base_url: str, context: int, max_seqs: int, vari
     if not isinstance(models, list):
         models = []
         group["models"] = models
+    sub = subagent_entry(subagent, context, _listed(models, SUBAGENT_MODEL_ID) is not None)
     _copilot_model(_entry(models, MODEL_ID), model_name(context, max_seqs, variant, kv_cache, spec=spec), context, vision,
                    base_url)
+    if sub:
+        _copilot_model(_entry(models, SUBAGENT_MODEL_ID),
+                       model_name(sub, max_seqs, variant, kv_cache, "subagent", spec=spec), sub, vision, base_url)
     return updated
 
 
@@ -305,16 +324,24 @@ def _copilot_model(entry: dict, name: str, context: int, vision: bool, base_url:
 # and replaces or adds only that block. Every other line, comments included, stays as it was.
 
 def deepseek_provider(base_url: str, context: int, max_seqs: int, variant: str = "", api_key: str = "",
-                      vision: bool = False, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC) -> dict:
+                      vision: bool = False, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC,
+                      subagent: int = 0) -> dict:
     # DeepSeek Harness refuses a route without a key, also when the server needs none; the .env then holds "local".
     provider: dict = {"displayName": PROVIDER_NAME, "api": "openai-completions", "baseURL": base_url,
                       "apiKeyEnv": DSH_KEY_NAME}
     provider["compat"] = {"supportsStore": False, "supportsDeveloperRole": False, "supportsReasoningEffort": True,
                           "maxTokensField": "max_tokens", "thinkingFormat": "openai"}
-    provider["models"] = [{"id": MODEL_ID, "name": model_name(context, max_seqs, variant, kv_cache, spec=spec),
-                           "contextWindow": context, "maxTokens": OUTPUT_LIMIT,
-                           "input": ["text", "image"] if vision else ["text"],
-                           "reasoningEfforts": {level: level for level in REASONING_LEVELS}}]
+    models = [{"id": MODEL_ID, "name": model_name(context, max_seqs, variant, kv_cache, spec=spec),
+               "contextWindow": context, "maxTokens": OUTPUT_LIMIT,
+               "input": ["text", "image"] if vision else ["text"],
+               "reasoningEfforts": {level: level for level in REASONING_LEVELS}}]
+    if subagent:
+        models.append({"id": SUBAGENT_MODEL_ID,
+                       "name": model_name(subagent, max_seqs, variant, kv_cache, "subagent", spec=spec),
+                       "contextWindow": subagent, "maxTokens": OUTPUT_LIMIT,
+                       "input": ["text", "image"] if vision else ["text"],
+                       "reasoningEfforts": {level: level for level in REASONING_LEVELS}})
+    provider["models"] = models
     return provider
 
 
@@ -490,13 +517,15 @@ def _status(name: str, path: Path, model: str) -> dict:
 def _register(name: str, path: Path, apply, base_url: str, context: int, max_seqs: int,
               dry_run: bool, must_exist: bool, guard_credentials: bool, variant: str = "",
               api_key: str = "", key_file: Path | None = None, vision: bool = False, root: type = dict,
-              model: str = f"{PROVIDER_ID}/{MODEL_ID}", kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC) -> dict:
+              model: str = f"{PROVIDER_ID}/{MODEL_ID}", kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC,
+              subagent: int = 0) -> dict:
     status = _status(name, path, model)
     try:
         if must_exist and not path.parent.is_dir():
             return {**status, "status": "missing", "detail": f"{name} is not set up here"}
         original, text = _load(path, root)
-        updated = apply(original, base_url, context, max_seqs, variant, api_key, key_file, vision, kv_cache, spec)
+        updated = apply(original, base_url, context, max_seqs, variant, api_key, key_file, vision, kv_cache, spec,
+                        subagent)
         if updated == original:
             return {**status, "status": "ok", "detail": "registered"}
         if dry_run:
@@ -512,15 +541,18 @@ def _register(name: str, path: Path, apply, base_url: str, context: int, max_seq
 
 
 def _register_deepseek(home: Path, base_url: str, context: int, max_seqs: int, dry_run: bool, variant: str,
-                       api_key: str, vision: bool, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC) -> dict:
+                       api_key: str, vision: bool, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC,
+                       subagent: int = 0) -> dict:
     path = deepseek_path(home)
     status = _status(AGENTS["deepseek"], path, f"{OWN_PROVIDER}/{MODEL_ID}")
     try:
         if not path.parent.is_dir():
             return {**status, "status": "missing", "detail": f"{AGENTS['deepseek']} is not set up here"}
         text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+        # Our block is written whole each time; the subagent model stays in it once it was there.
+        sub = subagent_entry(subagent, context, f"id: {SUBAGENT_MODEL_ID}" in text)
         updated = apply_deepseek(text, deepseek_provider(base_url, context, max_seqs, variant, api_key, vision,
-                                                         kv_cache, spec))
+                                                         kv_cache, spec, sub))
         env_path = home / ".env"
         env_text = env_path.read_text(encoding="utf-8-sig") if env_path.exists() else ""
         env_updated = apply_dotenv(env_text, DSH_KEY_NAME, api_key or "local")
@@ -541,14 +573,16 @@ def _register_deepseek(home: Path, base_url: str, context: int, max_seqs: int, d
 
 
 def _register_copilot(folders: list[Path], base_url: str, context: int, max_seqs: int, dry_run: bool, variant: str,
-                      api_key: str, vision: bool, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC) -> dict:
+                      api_key: str, vision: bool, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC,
+                      subagent: int = 0) -> dict:
     name = AGENTS["copilot"]
     if not folders:
         return {**_status(name, Path("chatLanguageModels.json"), f"{OWN_PROVIDER_NAME}/{MODEL_ID}"),
                 "status": "missing", "detail": "VS Code is not set up here"}
     results = [_register(name, folder / "chatLanguageModels.json", apply_copilot, base_url, context, max_seqs,
                          dry_run, must_exist=True, guard_credentials=False, variant=variant, vision=vision,
-                         root=list, model=f"{OWN_PROVIDER_NAME}/{MODEL_ID}", kv_cache=kv_cache, spec=spec)
+                         root=list, model=f"{OWN_PROVIDER_NAME}/{MODEL_ID}", kv_cache=kv_cache, spec=spec,
+                         subagent=subagent)
                for folder in folders]
     worst = next((result for state in ("error", "outdated", "missing") for result in results
                   if result["status"] == state), results[0])
@@ -582,10 +616,13 @@ def register_all(base_url: str, context: int, max_seqs: int, dry_run: bool = Fal
                  opencode_file: Path | None = None, pi_file: Path | None = None, variant: str = "",
                  api_key: str = "", key_file: Path | None = None, vision: bool = False,
                  agents=AGENT_IDS, deepseek_dir: Path | None = None, copilot_folders: list[Path] | None = None,
-                 t3_dir: Path | None = None, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC) -> dict:
-    """Enter the model in every chosen agent. Returns one status per agent, in the order of AGENTS."""
+                 t3_dir: Path | None = None, kv_cache: str = "nvfp4", spec: str = DEFAULT_SPEC,
+                 subagent: int = 0) -> dict:
+    """Enter the model in every chosen agent. Returns one status per agent, in the order of AGENTS.
+    subagent: the context of the subagent model with "main session first", else 0."""
     chosen = set(agents)
-    common = {"variant": variant, "api_key": api_key, "vision": vision, "kv_cache": kv_cache, "spec": spec}
+    common = {"variant": variant, "api_key": api_key, "vision": vision, "kv_cache": kv_cache, "spec": spec,
+              "subagent": subagent}
     # T3 Code runs OpenCode and Pi; choosing it keeps their entries up to date.
     use_opencode = bool(chosen & {"opencode", "t3code"})
     use_pi = bool(chosen & {"pi", "t3code"})
@@ -626,13 +663,13 @@ def register_all(base_url: str, context: int, max_seqs: int, dry_run: bool = Fal
     result["pi"] = pi
     if "deepseek" in chosen:
         result["deepseek"] = _register_deepseek(deepseek_dir or deepseek_home(), base_url, context, max_seqs, dry_run,
-                                                variant, api_key, vision, kv_cache, spec)
+                                                variant, api_key, vision, kv_cache, spec, subagent)
     else:
         result["deepseek"] = _not_selected(AGENTS["deepseek"], deepseek_path(deepseek_dir))
     if "copilot" in chosen:
         folders = copilot_dirs() if copilot_folders is None else copilot_folders
         result["copilot"] = _register_copilot(folders, base_url, context, max_seqs, dry_run, variant, api_key, vision,
-                                              kv_cache, spec)
+                                              kv_cache, spec, subagent)
     else:
         result["copilot"] = _not_selected(AGENTS["copilot"], "chatLanguageModels.json")
     for agent_id, entry in result.items():

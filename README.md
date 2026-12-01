@@ -3,7 +3,7 @@
 One file that installs and runs **Qwen3.8 27B** natively on a single **RTX 5090** using the custom CUDA/C++
 [**q27** (`mkyt/qwen3-27b-5090 v0.8.1`)](https://github.com/mkyt/qwen3-27b-5090) engine — **no WSL, no Docker, no compiler, and no root rights** on either Windows or Linux.
 
-> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.1`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
+> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.2`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
 
 ## Features
 
@@ -15,8 +15,9 @@ One file that installs and runs **Qwen3.8 27B** natively on a single **RTX 5090*
 | **15–30 second startup** | No TorchInductor or FlashInfer kernel compilation on first boot. |
 | **Host-streamed Vision (0 VRAM cost)** | Image & video inputs via `VISION=host` stream the vision tower from ~1 GB pinned host RAM with zero VRAM or context penalty. |
 | **Up to 8 batched request slots** | Native batched speculative decoding for up to 8 concurrent requests sharing the KV pool. |
+| **Main session first & Subagent model (0 extra VRAM)** | Optional `main_first` mode serves `qwen38-gittensor-dflash-subagent` on the same loaded weights with its own context window (Auto beside main or explicit 32K–262K cap). Subagents yield slots and KV pages to the main session via `q27`'s 4 GiB RAM state cache. |
 | **OpenAI & Anthropic APIs** | `http://127.0.0.1:8000/v1` (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/models`). Optional LAN sharing + API key (`Bearer` / `x-api-key`). |
-| **Drop-in coding agent support** | Keeps model ID `qwen38-gittensor-dflash` for T3 Code, OpenCode, Pi, DeepSeek Harness, and VS Code Copilot. |
+| **Drop-in coding agent support** | Keeps model ID `qwen38-gittensor-dflash` (plus `qwen38-gittensor-dflash-subagent`) for T3 Code, OpenCode, Pi, DeepSeek Harness, and VS Code Copilot. |
 | **Selectable weights & drafters** | Default: Gittensor NVFP4 + DSpine Block 16. Optional in Settings: `gdnfp4` (GPTQ NVFP4 GDN + FP8 attention), `DFlash2` Block 8, or `Off`. |
 
 ## Head-to-Head Benchmark (RTX 5090, 262K Context)
@@ -44,7 +45,7 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Windows
 
-1. Download `Qwen-Station-Setup-3.0.0-q27.1.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.1) and run it.
+1. Download `Qwen-Station-Setup-3.0.0-q27.2.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.2) and run it.
 2. Choose the folder (default `<drive>:\QwenStation-q27`) and click **Set up**.
    - Unpacks the bundled native `q27 0.8.1` engine (`q27.dll` + standalone Python) into `<folder>\engine\q27\`.
    - Automatically copies existing local Gittensor NVFP4 weights if found (e.g. from Qwen Station 2.x), otherwise downloads from Hugging Face with resumable SHA256 verification.
@@ -53,18 +54,27 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Linux
 
-1. Download `Qwen-Station-3.0.0-q27.1-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.1).
+1. Download `Qwen-Station-3.0.0-q27.2-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.2).
 2. Make it executable and start it:
 
    ```sh
-   chmod +x Qwen-Station-3.0.0-q27.1-x86_64.AppImage
-   ./Qwen-Station-3.0.0-q27.1-x86_64.AppImage
+   chmod +x Qwen-Station-3.0.0-q27.2-x86_64.AppImage
+   ./Qwen-Station-3.0.0-q27.2-x86_64.AppImage
    ```
 
    On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup`.
    - Installs into `~/.local/share/qwen-station-q27/app` with command `~/.local/bin/qwen-station-q27` and desktop entry.
    - Bundles standalone Python 3.12, `libq27.so`, `libcudart.so.13`, and all 5 Python runtime dependencies (`tokenizers`, `jinja2`, `llguidance`, `markupsafe`, `pillow`).
    - Automatically symlinks existing local Gittensor weights from `~/.local/share/qwen-station/models/` or `/opt/qwen-station/models/` if present; otherwise downloads with resumable SHA256 verification.
+
+## Main Session First & Subagent Model
+
+Enable **Settings → Model → Main session first (Subagent model)** (or `--slots 2 --main-first`) when your coding agent spawns subagents:
+
+- **Single loaded model, zero extra VRAM:** Both `qwen38-gittensor-dflash` (main session) and `qwen38-gittensor-dflash-subagent` (subagents) share the same 15.05 GiB weights and the same NVFP4 KV pool (~448K tokens on RTX 5090).
+- **Separate context window for subagents:** Choose **Auto (beside main)** — which gives subagents the remaining KV pool beside a full 262K main session (~160K on a typical desktop RTX 5090, at least 65K) — or pick an explicit cap (`32K`, `65K`, `98K`, `131K`, `196K`, `262K`) so subagents compact earlier.
+- **Main-session priority & preemption:** Main-session requests jump ahead of waiting subagents in the queue, prefill first, and preempt running subagents to `q27`'s 4 GiB RAM prefix state cache if slots or KV pages are full — resuming the subagent right where it stopped once room frees up.
+- **Automatic agent registration:** Registered alongside the main model in OpenCode, Pi, T3 Code, DeepSeek Harness, and VS Code Copilot (e.g. `vllm/qwen38-gittensor-dflash-subagent`). Turning `main_first` off keeps the alias active at full context so existing subagent configs never break.
 
 ## Configuration & CLI
 
@@ -76,7 +86,9 @@ Settings live in `%LOCALAPPDATA%\QwenStation-q27\qwen-station.json` (Windows) or
   "weights": "gittensor",
   "spec": "dspine",
   "kv_cache": "nvfp4",
-  "slots": 1,
+  "slots": 2,
+  "main_first": true,
+  "subagent_context": 0,
   "vision": true,
   "fit_context": true,
   "api_host": "127.0.0.1",
@@ -91,16 +103,16 @@ Settings live in `%LOCALAPPDATA%\QwenStation-q27\qwen-station.json` (Windows) or
 CLI examples:
 
 ```sh
-Qwen-Station-q27.exe --preset 262k --slots 4 --spec dspine
-qwen-station-q27 --no-window --api-host 0.0.0.0 --slots 2
+Qwen-Station-q27.exe --preset 262k --slots 2 --main-first --subagent-context 131072
+qwen-station-q27 --no-window --api-host 0.0.0.0 --slots 2 --main-first
 qwen-station-q27 --check
 qwen-station-q27 --uninstall
 ```
 
 ## Building from Source
 
-- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.1.exe` + `.sha256`).
-- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.1-x86_64.AppImage` + `.sha256`).
+- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.2.exe` + `.sha256`).
+- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.2-x86_64.AppImage` + `.sha256`).
 
 ## Credits & License
 

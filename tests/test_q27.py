@@ -4,6 +4,7 @@ import tests.isolation  # noqa: F401
 import hashlib
 import importlib.util
 import json
+import sys
 import tempfile
 import threading
 import types
@@ -169,6 +170,389 @@ class RunnerAuthTests(unittest.TestCase):
         h6 = FakeHandler("/v1/chat/completions", {"Authorization": "Bearer wrong"}, "127.0.0.1")
         h6.do_POST()
         self.assertEqual(h6.errors[0][0], 401)
+
+
+class RunnerSubagentTests(unittest.TestCase):
+    def _fake_server_module(self):
+        class FakeApiError(Exception):
+            def __init__(self, code, msg, kind="invalid_request_error"):
+                super().__init__(msg)
+                self.code, self.kind = code, kind
+
+        class FakeServer:
+            def __init__(self, max_tokens=262144):
+                self.max_tokens = max_tokens
+
+            def limit(self, n_prompt, anthropic=False):
+                left = self.max_tokens - n_prompt - 16
+                if left <= 0:
+                    raise FakeApiError(400, "too long")
+                return left
+
+        class FakeEngineClient:
+            def __init__(self):
+                self.submitted = []
+
+            def submit(self, req):
+                self.submitted.append(req)
+                return "req-1", None
+
+        class FakeHandler:
+            srv = FakeServer(262144)
+
+            def __init__(self, path="/v1/models", headers=None, client_ip="127.0.0.1", engine=None):
+                self.path = path
+                self.headers = headers or {}
+                self.client_address = (client_ip, 12345)
+                self.responses = []
+                self.errors = []
+                self.engine = engine or FakeEngineClient()
+
+            def _json(self, code, obj):
+                self.responses.append((code, obj))
+
+            def _error(self, code, msg, kind="invalid_request_error"):
+                self.errors.append((code, msg, kind))
+
+            def _model(self, body):
+                m = body.get("model")
+                return m if isinstance(m, str) and m else "qwen38-gittensor-dflash"
+
+            def do_GET(self):
+                self.responses.append((200, {"fallback": self.path}))
+
+            def do_POST(self):
+                self.responses.append((200, {"post": self.path}))
+
+            def chat(self, body):
+                left = self.srv.limit(body["prompt_len"])
+                self.engine.submit({"ids": [1, 2], "max_new": left})
+                self._json(200, {"left": left, "model": self._model(body)})
+
+            def messages(self, body):
+                left = self.srv.limit(body["prompt_len"], anthropic=True)
+                self.engine.submit({"ids": [1, 2], "max_new": left})
+                self._json(200, {"left": left, "model": self._model(body)})
+
+            def tokenize(self, body):
+                self._json(200, {"tokens": [1, 2], "count": 2, "max_model_len": self.srv.max_tokens})
+
+        return types.SimpleNamespace(
+            MODEL_NAME="qwen38-gittensor-dflash",
+            SPEC_MARGIN=16,
+            START_TIME=1700000000.0,
+            ApiError=FakeApiError,
+            Server=FakeServer,
+            EngineClient=FakeEngineClient,
+            Handler=FakeHandler,
+        )
+
+    def test_subagent_alias_lists_both_models_enforces_limit_and_tags_priority(self):
+        runner = _load_runner()
+        mod = self._fake_server_module()
+        sub_id = "qwen38-gittensor-dflash-subagent"
+        runner._install_subagent(mod, sub_id, subagent_context=131072, main_first=True)
+        runner._install_auth(mod, "qs-secret-token-1234")
+
+        auth = {"Authorization": "Bearer qs-secret-token-1234"}
+
+        # Auth still protects /v1/models and /v1/models/<subagent>
+        h_unauth = mod.Handler(f"/v1/models/{sub_id}", {}, "127.0.0.1")
+        h_unauth.do_GET()
+        self.assertEqual(h_unauth.errors[0][0], 401)
+
+        # /v1/models lists both main (262144) and subagent (131072)
+        h_list = mod.Handler("/v1/models", auth)
+        h_list.do_GET()
+        code, body = h_list.responses[-1]
+        self.assertEqual(code, 200)
+        by_id = {c["id"]: c["max_model_len"] for c in body["data"]}
+        self.assertEqual(by_id, {"qwen38-gittensor-dflash": 262144, sub_id: 131072})
+
+        # Individual card for subagent
+        h_card = mod.Handler(f"/v1/models/{sub_id}", auth)
+        h_card.do_GET()
+        self.assertEqual(h_card.responses[-1][1]["max_model_len"], 131072)
+
+        # Main request of 200K succeeds and gets priority 0
+        eng = mod.EngineClient()
+        h_main = mod.Handler("/v1/chat/completions", auth, engine=eng)
+        h_main.chat({"model": "qwen38-gittensor-dflash", "prompt_len": 200000})
+        self.assertEqual(eng.submitted[-1]["priority"], 0)
+        self.assertEqual(h_main.responses[-1][1]["left"], 262144 - 200000 - 16)
+
+        # Subagent request of 100K succeeds and gets priority 1
+        h_sub_ok = mod.Handler("/v1/chat/completions", auth, engine=eng)
+        h_sub_ok.chat({"model": sub_id, "prompt_len": 100000})
+        self.assertEqual(eng.submitted[-1]["priority"], 1)
+        self.assertEqual(h_sub_ok.responses[-1][1]["left"], 131072 - 100000 - 16)
+
+        # Subagent request over 131K fails with OpenAI context-length error naming 131072
+        h_sub_big = mod.Handler("/v1/chat/completions", auth, engine=eng)
+        with self.assertRaises(mod.ApiError) as ctx:
+            h_sub_big.chat({"model": sub_id, "prompt_len": 140000})
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertIn("131072", str(ctx.exception))
+
+        # Anthropic endpoint reports Anthropic format error
+        h_anth = mod.Handler("/v1/messages", auth, engine=eng)
+        with self.assertRaises(mod.ApiError) as ctx:
+            h_anth.messages({"model": sub_id, "prompt_len": 140000})
+        self.assertIn("prompt is too long", str(ctx.exception))
+        self.assertIn(str(131072 - 16 - 1), str(ctx.exception))
+
+        # /tokenize reports subagent max_model_len
+        h_tok = mod.Handler("/tokenize", auth, engine=eng)
+        h_tok.tokenize({"model": sub_id})
+        self.assertEqual(h_tok.responses[-1][1]["max_model_len"], 131072)
+
+    def test_subagent_alias_without_main_first_uses_full_context(self):
+        runner = _load_runner()
+        mod = self._fake_server_module()
+        sub_id = "qwen38-gittensor-dflash-subagent"
+        runner._install_subagent(mod, sub_id, subagent_context=0, main_first=False)
+        h = mod.Handler(f"/v1/models/{sub_id}")
+        h.do_GET()
+        self.assertEqual(h.responses[-1][1]["max_model_len"], 262144)
+
+    def test_worker_main_first_preempts_subagents_and_prioritizes_main(self):
+        import collections
+
+        runner = _load_runner()
+
+        class FakeKvFull(Exception):
+            pass
+
+        class FakeImageError(Exception):
+            pass
+
+        class FakeSeq:
+            def __init__(self, rid, req, now):
+                self.rid = rid
+                self.prompt = list(req["ids"])
+                self.max_new = req.get("max_new", 64)
+                self.arrival = now
+                self.out = []
+                self.eng_ids = list(self.prompt)
+                self.started = False
+                self.area = None
+                self.phase = "prefill"
+                self.fed = 0
+                self.est_cached = 0
+                self.at = []
+                self.cached = None
+                self.reusable = 0
+                self.last_run = 0.0
+                self.preempted = 0
+                self.dead = False
+                self.share_with = None
+                self.share_len = 0
+                self.held = False
+
+            def rest(self):
+                return len(self.eng_ids) - (self.fed if self.started else self.est_cached)
+
+        class FakeEngine:
+            pos = 100
+            def checkpoint(self): pass
+            def reset(self): pass
+            def seq_suspend(self, area): pass
+
+        class FakeScheduler:
+            KvFull = FakeKvFull
+
+            def __init__(self, max_seqs=2, kv_capacity=200):
+                self.max_seqs = max_seqs
+                self.kv_capacity = kv_capacity
+                self.admit_kv = True
+                self.min_tps = 0.0
+                self.batch = True
+                self.credit = 0.0
+                self.waiting = collections.deque()
+                self.alive = []
+                self.by_id = {}
+                self.cur = None
+                self.held_until = (None, 0.0)
+                self.blocked = None
+                self.engine = FakeEngine()
+                self.m = collections.Counter()
+                self.suspended = []
+                self.finished = []
+                self._t = 1.0
+
+            def send(self, *msg):
+                pass
+
+            def reusable(self, prompt):
+                return 0
+
+            def checkpoints(self, prompt, reusable):
+                return []
+
+            def submit(self, rid, req):
+                self._t += 1.0
+                s = FakeSeq(rid, req, self._t)
+                # Simulate upstream prefix sharing with an existing waiting request
+                if self.waiting:
+                    s.share_with, s.share_len = self.waiting[0], 64
+                self.by_id[rid] = s
+                self.waiting.append(s)
+
+            def can_prefill(self, s):
+                o = s.share_with
+                if not s.started and o is not None and not o.dead and o.phase == "prefill":
+                    return False
+                return True
+
+            def kv_room(self, s):
+                used = sum(len(o.eng_ids) for o in self.alive)
+                return used + len(s.eng_ids) <= self.kv_capacity
+
+            def admit(self, s):
+                if self.alive and self.admit_kv and not self.kv_room(s):
+                    self.blocked = "kv"
+                    return False
+                self.blocked = None
+                return True
+
+            def suspend(self, v):
+                self.suspended.append(v.rid)
+                v.started = False
+                v.phase = "prefill"
+                v.preempted += 1
+                self.alive.remove(v)
+                self.waiting.appendleft(v)
+                v.held = False
+
+            def finish(self, s, reason, save=True, notify=True):
+                s.dead = True
+                if s in self.alive:
+                    self.alive.remove(s)
+                self.finished.append((s.rid, reason))
+
+            def prefill_turn(self, s):
+                raise FakeKvFull()
+
+            def decode_turn(self, s):
+                return None
+
+            def batch_turn(self, seqs):
+                return None
+
+        fake_worker = types.SimpleNamespace(
+            PREFILL="prefill",
+            DECODE="decode",
+            ImageError=FakeImageError,
+            Seq=FakeSeq,
+            Scheduler=FakeScheduler,
+            log=lambda msg: None,
+        )
+        runner._install_worker_main_first(fake_worker)
+
+        # 1. Slot preemption: 2 subagents running -> main arrives -> latest subagent is suspended
+        sched = FakeScheduler(max_seqs=2, kv_capacity=500)
+        sched.submit("sub-1", {"ids": [1] * 50, "priority": 1})
+        sched.submit("sub-2", {"ids": [1] * 50, "priority": 1})
+        sched._admit_main_first()
+        for s in sched.alive:
+            s.started = True
+            s.phase = "decode"
+        self.assertEqual([s.rid for s in sched.alive], ["sub-1", "sub-2"])
+
+        sched.submit("main-1", {"ids": [1] * 100, "priority": 0})
+        sched._admit_main_first()
+        self.assertEqual(sched.suspended, ["sub-2"])
+        self.assertEqual([s.rid for s in sched.alive], ["sub-1", "main-1"])
+        self.assertEqual([s.rid for s in sched.waiting], ["sub-2"])
+        # Main prefill goes immediately even though sub-1 is decoding
+        self.assertEqual(sched.pick()[0], "prefill")
+        self.assertEqual(sched.pick()[1].rid, "main-1")
+
+        # 2. KV preemption: 1 subagent holding KV, main needs more than remaining -> subagent suspended, no thrash
+        sched2 = FakeScheduler(max_seqs=2, kv_capacity=200)
+        sched2.submit("sub-a", {"ids": [1] * 120, "priority": 1})
+        sched2._admit_main_first()
+        sched2.alive[0].started = True
+        sched2.submit("main-a", {"ids": [1] * 150, "priority": 0})
+        sched2._admit_main_first()
+        self.assertEqual(sched2.suspended, ["sub-a"])
+        self.assertEqual([s.rid for s in sched2.alive], ["main-a"])
+        self.assertEqual([s.rid for s in sched2.waiting], ["sub-a"])
+
+        # 3. KvFull during execution always evicts subagent before main even when main arrived later
+        sched3 = FakeScheduler(max_seqs=2, kv_capacity=500)
+        sched3.submit("sub-old", {"ids": [1] * 50, "priority": 1})
+        sched3.submit("main-new", {"ids": [1] * 50, "priority": 0})
+        sched3._admit_main_first()
+        for s in sched3.alive:
+            s.started = True
+        main_seq = next(s for s in sched3.alive if s.rid == "main-new")
+        calls = {"n": 0}
+
+        def fail_once(seq):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise FakeKvFull()
+            return "ok"
+
+        sched3.prefill_turn = fail_once
+        self.assertEqual(sched3._guarded("prefill", main_seq), "ok")
+        self.assertEqual(sched3.suspended, ["sub-old"])
+        self.assertEqual([s.rid for s in sched3.alive], ["main-new"])
+
+        # 4. Priority inversion guard: main arriving while subagent waits clears share_with
+        sched4 = FakeScheduler(max_seqs=1, kv_capacity=500)
+        sched4.submit("sub-wait", {"ids": [1] * 50, "priority": 1})
+        sched4.submit("main-urgent", {"ids": [1] * 50, "priority": 0})
+        self.assertEqual([s.rid for s in sched4.waiting], ["main-urgent", "sub-wait"])
+        self.assertIsNone(sched4.waiting[0].share_with)
+
+    def test_run_worker_imports_cleanly_across_spawn_subprocess(self):
+        import multiprocessing as mp
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Create a minimal fake worker.py that verifies _install_worker_main_first ran and reports back.
+            (Path(tmp) / "worker.py").write_text(
+                "PREFILL, DECODE = 'prefill', 'decode'\n"
+                "class ImageError(Exception): pass\n"
+                "def log(m): pass\n"
+                "class Seq:\n"
+                "    def __init__(self, rid, req, now): self.rid = rid\n"
+                "class Scheduler:\n"
+                "    def submit(self, r, q): pass\n"
+                "    def can_prefill(self, s): return True\n"
+                "    def suspend(self, v): pass\n"
+                "    def run(self): pass\n"
+                "def run(conn, cfg):\n"
+                "    s = Seq('r1', {'priority': 1}, 0.0)\n"
+                "    conn.send(('ok', bool(getattr(sys.modules[__name__], '_qwen_station_main_first', False)), s.priority))\n"
+                "import sys\n",
+                encoding="utf-8",
+            )
+            runner_dir = str(PROJECT / "qwen_station" / "engine")
+            env_pypath = os.pathsep.join([tmp, runner_dir, os.environ.get("PYTHONPATH", "")])
+            with mock.patch.dict(os.environ, {"PYTHONPATH": env_pypath}):
+                if runner_dir not in sys.path:
+                    sys.path.insert(0, runner_dir)
+                import q27_runner as runner_mod
+
+                ctx = mp.get_context("spawn")
+                parent, child = ctx.Pipe()
+                proc = ctx.Process(target=runner_mod.run_worker, args=(child, {}))
+                proc.start()
+                child.close()
+                try:
+                    self.assertTrue(parent.poll(15), "spawned worker did not reply in time")
+                    msg = parent.recv()
+                    self.assertEqual(msg, ("ok", True, 1))
+                finally:
+                    proc.join(timeout=10)
+                    parent.close()
+                    if proc.is_alive():
+                        proc.terminate()
+                        proc.join(timeout=5)
+                self.assertEqual(proc.exitcode, 0)
 
 
 if __name__ == "__main__":

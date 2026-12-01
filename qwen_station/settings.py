@@ -13,14 +13,24 @@ import subprocess
 import threading
 import time
 
-from .config import AGENT_IDS, ANY_HOST, API_KEY_PATTERN, KV_CACHE_TYPES, LOCAL_HOST, MAX_SLOTS, Config
+from .config import (
+    AGENT_IDS,
+    ANY_HOST,
+    API_KEY_PATTERN,
+    KV_CACHE_TYPES,
+    LOCAL_HOST,
+    MAX_SLOTS,
+    MAX_SUBAGENT_CONTEXT_LIMIT,
+    MIN_SUBAGENT_CONTEXT_LIMIT,
+    Config,
+)
 from .q27_engine import SPEC_PROFILES, WEIGHT_PROFILES
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Read when the model starts: a change waits for the next start while the model runs.
 MODEL_KEYS = ("api_host", "api_port", "api_key", "weights", "spec", "kv_cache", "slots",
-              "vision", "fit_context", "extra_args", "extra_env")
+              "main_first", "subagent_context", "vision", "fit_context", "extra_args", "extra_env")
 # Read all the time: a change applies at once.
 APP_KEYS = ("autostart", "close_action", "agents")
 # The dashboard's own port: the running app keeps it until it is started again.
@@ -36,6 +46,8 @@ KINDS = {
     "spec": str,
     "kv_cache": str,
     "slots": int,
+    "main_first": bool,
+    "subagent_context": int,
     "vision": bool,
     "fit_context": bool,
     "extra_args": str,
@@ -197,6 +209,10 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
         return {}, "Choose DSpine, DFlash2 or Off.", "spec"
     if not 1 <= merged["slots"] <= MAX_SLOTS:
         return {}, f"Between 1 and {MAX_SLOTS} requests at the same time.", "slots"
+    sub_ctx = merged["subagent_context"]
+    if sub_ctx != 0 and not MIN_SUBAGENT_CONTEXT_LIMIT <= sub_ctx <= MAX_SUBAGENT_CONTEXT_LIMIT:
+        return {}, (f"Subagent context must be Auto (0) or between {MIN_SUBAGENT_CONTEXT_LIMIT:,} and "
+                    f"{MAX_SUBAGENT_CONTEXT_LIMIT:,} tokens."), "subagent_context"
     if merged["close_action"] not in ("stop", "keep"):
         return {}, "Choose what happens when the window closes.", "close_action"
     if merged["kv_cache"] not in KV_CACHE_TYPES:

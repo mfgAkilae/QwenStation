@@ -138,3 +138,26 @@ test("save settings and start and stop the mock model from the dashboard", async
   await page.locator("#primary").click();
   await page.locator("#stateLabel").filter({hasText:/^Stopped$/}).waitFor({timeout:30000});
 });
+
+test("enabling main session first bumps slots to 2 and persists subagent context", async t => {
+  const page = await dashboard(t);
+  await page.locator("#openSettings").click();
+  await page.locator("#tab-model").click();
+  await page.locator("#slots").fill("1");
+  await page.locator("#mainFirst").check();
+  assert.equal(await page.locator("#slots").inputValue(), "2");
+  await page.locator("#subagentContext").waitFor({state:"visible"});
+  await page.locator("#subagentContext").selectOption("131072");
+  await page.locator("#settingsSave").click();
+  await page.locator("dialog").waitFor({state:"hidden"});
+  await page.locator("#openSettings").click();
+  await page.locator("#tab-model").click();
+  assert.equal(await page.locator("#mainFirst").isChecked(), true);
+  assert.equal(await page.locator("#slots").inputValue(), "2");
+  assert.equal(await page.locator("#subagentContext").inputValue(), "131072");
+  // Restore defaults
+  await page.locator("#mainFirst").uncheck();
+  await page.locator("#slots").fill("1");
+  await page.locator("#settingsSave").click();
+  await page.locator("dialog").waitFor({state:"hidden"});
+});

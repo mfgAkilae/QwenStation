@@ -20,7 +20,8 @@ from collections import deque
 from pathlib import Path
 
 from . import clients, gpu, installer, q27_engine
-from .config import (ANY_HOST, KEY_FILE, LOCAL_HOST, MODEL_ID, PRESETS, Config, app_dir, data_dir, resource_path)
+from .config import (ANY_HOST, KEY_FILE, LOCAL_HOST, MODEL_ID, PRESETS, SUBAGENT_MODEL_ID, Config, app_dir, data_dir,
+                     resource_path)
 from .q27_engine import Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -39,12 +40,44 @@ FIT_RESERVE_GIB = {"gittensor": 17.5, "gdnfp4": 18.8}
 KV_CALIBRATION = {"nvfp4": (0.8, 58000), "fp8": (0.8, 33000)}
 KV_MARGIN = 1.04
 MIN_FIT_CONTEXT = 32768
+# Main session first: subagents get at least this much context by default (auto mode). Where less fits beside a main
+# session of the full context, they still get it and pause while the main session needs the room.
+MIN_SUBAGENT_CONTEXT = 65536
+PARK_GIB = 0.2  # measured q27 sequence state slot: 189.9 MiB (~11K NVFP4 / ~6.6K FP8 tokens)
+KV_RESERVE_TOKENS = 4096
+WDDM_MARGIN_GIB = 0.6
+AUTO_BUDGET_CAP_GIB = 30.3
 FIT_STEP = 32768
 
 
 def kv_pool_bytes(context: int, kv_cache: str = "nvfp4") -> int:
     fixed, per_gib = KV_CALIBRATION[kv_cache]
     return int((fixed + context / per_gib) * KV_MARGIN * 2 ** 30)
+
+
+def estimated_kv_pool_bytes(free_mib: float, total_mib: float, reserve_gib: float) -> int:
+    """Estimated VRAM bytes q27 allocates to its shared KV pool (matches q27 launch.py auto_budget)."""
+    free_gib = free_mib / 1024
+    used_gib = max(0.0, (total_mib - free_mib) / 1024)
+    budget_gib = max(0.0, min(free_gib - WDDM_MARGIN_GIB, AUTO_BUDGET_CAP_GIB - used_gib))
+    return max(0, int((budget_gib - reserve_gib) * 2 ** 30))
+
+
+def subagent_context(
+    kv_bytes: int,
+    context: int,
+    kv_cache: str = "nvfp4",
+    custom: int = 0,
+) -> tuple[int, bool]:
+    """Main session first: the context of the subagent model, and whether it fits beside a full main session."""
+    per_gib = KV_CALIBRATION[kv_cache][1]
+    pool_tokens = (kv_bytes / 2 ** 30) * per_gib
+    left = pool_tokens - context - PARK_GIB * per_gib - KV_RESERVE_TOKENS
+    available = max(0, int(left)) // 1024 * 1024
+    if custom > 0:
+        chosen = min(context, custom)
+        return chosen, available >= chosen
+    return min(context, max(MIN_SUBAGENT_CONTEXT, available)), available >= MIN_SUBAGENT_CONTEXT
 
 
 def fit_context(
@@ -186,8 +219,19 @@ class Q27Launcher:
         return q27_engine.find_q27_runtime(self.prefix_path(), bundled_root=installer.installed_app_root())
 
     def runner_path(self) -> Path:
+        bundled = resource_path("engine") / "q27_runner.py"
         installed = self.prefix_path() / "engine" / "q27_runner.py"
-        return installed if installed.is_file() else resource_path("engine") / "q27_runner.py"
+        if bundled.is_file():
+            try:
+                data = bundled.read_bytes().replace(b"\r\n", b"\n")
+                if installed.parent.is_dir():
+                    if not installed.is_file() or installed.read_bytes() != data:
+                        installed.write_bytes(data)
+                    return installed
+            except OSError:
+                pass
+            return bundled
+        return installed
 
     def command(self, preset: dict) -> list[str]:
         runtime = self.runtime_path() or (self.prefix_path() / "engine" / "q27")
@@ -213,10 +257,18 @@ class Q27Launcher:
             args.extend(shlex.split(self.config.extra_args, posix=os.name != "nt"))
         return args
 
-    def environment(self) -> dict[str, str]:
+    def environment(self, preset: dict | None = None) -> dict[str, str]:
         env = dict(os.environ)
         env.pop("QWEN_STATION_API_KEY", None)
         env["SERVED_MODEL_NAME"] = MODEL_ID
+        env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
+        sub_ctx = int(preset.get("subagent_context", 0)) if preset else 0
+        if sub_ctx > 0:
+            env["QWEN_STATION_MAIN_FIRST"] = "1"
+            env["QWEN_STATION_SUBAGENT_CONTEXT"] = str(sub_ctx)
+        else:
+            env["QWEN_STATION_MAIN_FIRST"] = "0"
+            env["QWEN_STATION_SUBAGENT_CONTEXT"] = "0"
         env["VISION"] = "host" if self.config.vision else "off"
         env["MAX_TOKENS_FIT"] = "1" if self.config.fit_context else "0"
         env["PYTHONUNBUFFERED"] = "1"
@@ -291,9 +343,12 @@ class MockLauncher:
         return [*self_command(), "--mock-server", str(self.config.api_port), "--mock-speed", str(self.speed),
                 "--mock-context", str(preset["context"])]
 
-    def environment(self) -> dict[str, str]:
+    def environment(self, preset: dict | None = None) -> dict[str, str]:
         env = dict(os.environ)
         env.pop("QWEN_STATION_API_KEY", None)
+        env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
+        sub_ctx = int(preset.get("subagent_context", 0)) if preset else 0
+        env["QWEN_STATION_SUBAGENT_CONTEXT"] = str(sub_ctx)
         if self.config.api_key:
             env["QWEN_STATION_API_KEY"] = self.config.api_key
         return env
@@ -329,6 +384,8 @@ class Supervisor:
         self.error: dict | None = None
         self.warning = ""
         self.fitted: tuple[int, int | None] | None = None
+        self._kv_pool_bytes: int | None = None
+        self._external_subagent: int | None = None
         self.preset = config.preset
         self.preflight: list[dict] = []
         self.gpu_processes: list[dict] = []
@@ -376,6 +433,7 @@ class Supervisor:
 
     def snapshot(self) -> dict:
         with self._lock:
+            preset = self.effective_preset()
             return {
                 "state": self.state,
                 "state_since": round(self.state_since, 3),
@@ -384,7 +442,9 @@ class Supervisor:
                 "error": self.error,
                 "warning": self.warning if self.state in ("starting", "ready") else "",
                 "preset": self.preset,
-                "context": self.effective_preset()["context"],
+                "context": preset["context"],
+                "subagent_context": preset.get("subagent_context"),
+                "subagent_fits": preset.get("subagent_fits"),
                 "preflight": self.preflight,
                 "gpu_processes": self.gpu_processes,
                 "facts": dict(self.facts),
@@ -410,9 +470,13 @@ class Supervisor:
                 data = json.loads(body).get("data", [])
             except (ValueError, AttributeError):
                 data = []
-            for card in data if isinstance(data, list) else []:
-                if isinstance(card, dict) and card.get("id") == MODEL_ID:
-                    return "ours", card
+            cards = [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
+            main_card = next((card for card in cards if card.get("id") == MODEL_ID), None)
+            if main_card is not None:
+                sub_card = next((card for card in cards if card.get("id") == SUBAGENT_MODEL_ID), None)
+                if sub_card is not None and sub_card.get("max_model_len") != main_card.get("max_model_len"):
+                    main_card = dict(main_card, _subagent_max_model_len=sub_card.get("max_model_len"))
+                return "ours", main_card
         return "foreign", None
 
     def run_preflight(self, port_state: str) -> list[dict]:
@@ -427,6 +491,7 @@ class Supervisor:
         processes: list[dict] = []
         warning = ""
         fitted: tuple[int, int] | None = None
+        kv_pool_est: int | None = None
         if not self.config.mock:
             try:
                 row = gpu.pick(gpu.query_once(), self.config.gpu_match)
@@ -441,6 +506,7 @@ class Supervisor:
                 preset = PRESETS[self.preset]
                 reserve = FIT_RESERVE_GIB.get(self.config.weights, 17.5)
                 kv_cache = self.config.kv_cache
+                kv_pool_est = estimated_kv_pool_bytes(row["mem_free"], row["mem_total"], reserve)
                 need = math.ceil((reserve + kv_pool_bytes(preset["context"], kv_cache) / 2 ** 30) * 1024)
                 enough = row["mem_free"] >= need
                 if self.config.fit_context:
@@ -468,6 +534,7 @@ class Supervisor:
             self.gpu_processes = processes
             self.warning = warning
             self.fitted = fitted
+            self._kv_pool_bytes = kv_pool_est
         if warning:
             self.log.add(warning, "warn")
         return checks
@@ -501,6 +568,10 @@ class Supervisor:
                 self.log.add(f"Start aborted: {exc!r}", "error")
                 self._fail(f"Start aborted: {exc}")
 
+    def main_first(self) -> bool:
+        """The setting applies: it needs at least 2 concurrent slots."""
+        return self.config.main_first and self.config.slots > 1
+
     def effective_preset(self) -> dict:
         """The preset, with context replaced when fitted to the free VRAM."""
         preset = dict(PRESETS[self.preset])
@@ -509,6 +580,13 @@ class Supervisor:
             preset["context"] = self.fitted[0]
             if self.fitted[1]:
                 preset["kv_bytes"] = self.fitted[1]
+        if self.main_first() and not self.external:
+            pool_bytes = max(preset["kv_bytes"], self._kv_pool_bytes or 0)
+            preset["subagent_context"], preset["subagent_fits"] = subagent_context(
+                pool_bytes, preset["context"], self.config.kv_cache, self.config.subagent_context,
+            )
+        elif self.external and self._external_subagent:
+            preset["subagent_context"] = self._external_subagent
         return preset
 
     def _start(self, force: bool) -> None:
@@ -548,11 +626,19 @@ class Supervisor:
             self._set_state("stopped", "Stopped")
             return
         command = self.launcher.command(preset)
-        env = self.launcher.environment() if hasattr(self.launcher, "environment") else dict(os.environ)
+        if hasattr(self.launcher, "environment"):
+            try:
+                env = self.launcher.environment(preset)
+            except TypeError:
+                env = self.launcher.environment()
+        else:
+            env = dict(os.environ)
+        sub_note = (f", main session first, subagents up to {preset['subagent_context']} tokens"
+                    if preset.get("subagent_context") else "")
         self.log.add(
             f"=== Start q27 {Q27_VERSION}: preset {self.preset}, context {preset['context']}, "
             f"{self.config.kv_cache.upper()} KV, spec={self.config.spec}, weights={self.config.weights}, "
-            f"{self.config.slots} slot(s)",
+            f"{self.config.slots} slot(s){sub_note}",
             "step",
         )
         try:
@@ -569,12 +655,14 @@ class Supervisor:
 
     def _adopt(self, card: dict) -> None:
         context = card.get("max_model_len")
+        sub_ctx = card.get("_subagent_max_model_len")
         with self._lock:
             self.generation += 1
             self.external = True
             self.started_at = None
             self.ready_at = time.time()
             self.facts = {"max_model_len": context, "engine_version": f"q27 {Q27_VERSION}"} if context else {}
+            self._external_subagent = int(sub_ctx) if isinstance(sub_ctx, int) and sub_ctx > 0 else None
             for name, values in PRESETS.items():
                 if values["context"] == context:
                     self.preset = name
@@ -592,7 +680,8 @@ class Supervisor:
                                       dry_run=not write, variant=variant,
                                       api_key=self.config.api_key, key_file=data_dir() / KEY_FILE,
                                       vision=self.config.vision, agents=self.config.agents,
-                                      kv_cache=self.config.kv_cache, spec=self.config.spec)
+                                      kv_cache=self.config.kv_cache, spec=self.config.spec,
+                                      subagent=preset.get("subagent_context", 0))
         for entry in result.values():
             if entry.get("changed"):
                 self.log.add(f"--- {entry['client']}: model {entry['model']} {entry['detail']} ({entry['path']})", "step")

@@ -3,7 +3,7 @@
 One file that installs and runs **Qwen3.8 27B** natively on a single **RTX 5090** using the custom CUDA/C++
 [**q27** (`mkyt/qwen3-27b-5090 v0.8.1`)](https://github.com/mkyt/qwen3-27b-5090) engine — **no WSL, no Docker, no compiler, and no root rights** on either Windows or Linux.
 
-> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.5`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
+> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.6`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
 
 ## Features
 
@@ -45,7 +45,7 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Windows
 
-1. Download `Qwen-Station-Setup-3.0.0-q27.5.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.5) and run it.
+1. Download `Qwen-Station-Setup-3.0.0-q27.6.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.6) and run it.
 2. Choose the folder (default `<drive>:\QwenStation-q27`) and click **Set up**.
    - Unpacks the bundled native `q27 0.8.1` engine (`q27.dll` + standalone Python) into `<folder>\engine\q27\`.
    - Automatically copies existing local Gittensor NVFP4 weights if found (e.g. from Qwen Station 2.x), otherwise downloads from Hugging Face with resumable SHA256 verification.
@@ -54,12 +54,12 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Linux
 
-1. Download `Qwen-Station-3.0.0-q27.5-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.5).
+1. Download `Qwen-Station-3.0.0-q27.6-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.6).
 2. Make it executable and start it:
 
    ```sh
-   chmod +x Qwen-Station-3.0.0-q27.5-x86_64.AppImage
-   ./Qwen-Station-3.0.0-q27.5-x86_64.AppImage
+   chmod +x Qwen-Station-3.0.0-q27.6-x86_64.AppImage
+   ./Qwen-Station-3.0.0-q27.6-x86_64.AppImage
    ```
 
    On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup`.
@@ -111,8 +111,8 @@ qwen-station-q27 --uninstall
 
 ## Building from Source
 
-- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.5.exe` + `.sha256`).
-- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.5-x86_64.AppImage` + `.sha256`).
+- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.6.exe` + `.sha256`).
+- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.6-x86_64.AppImage` + `.sha256`).
 
 ## Credits & License
 

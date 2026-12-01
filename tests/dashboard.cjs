@@ -168,11 +168,14 @@ test("quick setup profiles and collapsed advanced drawer work cleanly", async t 
   assert.equal(await page.locator("#weights").inputValue(), "gdnfp4");
   assert.equal(await page.locator("#kvCache").inputValue(), "fp8");
   assert.equal(await page.locator("#precisionBoost").inputValue(), "decode");
-  assert.match(await page.locator("#extraEnv").inputValue(), /Q27_ACT_A4X2=decode/);
+  await page.locator("#advancedSection summary").click();
+  await page.locator("#precisionBoost").selectOption("all");
+  assert.match(await page.locator("#extraEnv").inputValue(), /Q27_ACT_A4X2=all/);
   await page.locator("#presetMulti").click();
   assert.equal(await page.locator("#mainFirst").isChecked(), true);
   assert.equal(await page.locator("#slots").inputValue(), "2");
-  assert.equal(await page.locator("#precisionBoost").inputValue(), "");
+  assert.equal(await page.locator("#precisionBoost").inputValue(), "decode");
+  assert.equal(await page.locator("#extraEnv").inputValue(), "");
   await page.locator("#settingsCancel").click();
   await page.locator("dialog").waitFor({state:"hidden"});
 });

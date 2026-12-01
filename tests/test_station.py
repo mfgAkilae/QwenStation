@@ -210,6 +210,10 @@ class LauncherTests(unittest.TestCase):
             self.assertNotIn("--draft-dir", no_spec.command(PRESETS["262k"]))
             self.assertEqual(no_spec.environment()["VISION"], "off")
             self.assertEqual(no_spec.environment()["MAX_TOKENS_FIT"], "0")
+            self.assertEqual(no_spec.environment()["Q27_ACT_A4X2"], "decode")
+
+            a4x2_off = Q27Launcher(Config(prefix=str(prefix), extra_env="Q27_ACT_A4X2=off"))
+            self.assertEqual(a4x2_off.environment()["Q27_ACT_A4X2"], "off")
 
     def test_context_is_fitted_to_the_free_vram_for_q27(self):
         # Full 262K fits comfortably at 24 GiB free on q27 NVFP4!

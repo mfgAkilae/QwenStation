@@ -584,6 +584,60 @@ class RunnerSubagentTests(unittest.TestCase):
         self.assertEqual(srv.anthropic_template_kwargs({"output_config": {"effort": "none"}}), {"enable_thinking": False})
         self.assertEqual(srv.anthropic_template_kwargs({"output_config": {"effort": "high"}}), {"reasoning_effort": "xhigh", "enable_thinking": True})
 
+    def test_sampling_defaults_apply_presence_penalty_without_breaking_greedy_or_overrides(self):
+        import os
+
+        runner = _load_runner()
+
+        def base_sampling_of(body, top_k_key="top_k"):
+            return {
+                "temperature": 1.0 if body.get("temperature") is None else float(body["temperature"]),
+                "top_p": 0.95 if body.get("top_p") is None else float(body["top_p"]),
+                "top_k": 20 if body.get(top_k_key) is None else int(body[top_k_key]),
+                "presence_penalty": 0.0 if body.get("presence_penalty") is None else float(body["presence_penalty"]),
+                "frequency_penalty": 0.0,
+                "min_p": 0.0,
+                "seed": body.get("seed"),
+            }
+
+        srv = types.SimpleNamespace(sampling_of=base_sampling_of)
+        runner._install_reasoning_compat(srv)
+
+        # Thinking mode (default / medium): gentle 0.2 presence_penalty applied when client omits it.
+        body_think = {"reasoning_effort": "medium"}
+        srv.template_kwargs(body_think)
+        s_think = srv.sampling_of(body_think)
+        self.assertEqual((s_think["temperature"], s_think["top_p"], s_think["presence_penalty"]), (1.0, 0.95, 0.2))
+
+        # Non-thinking mode (off/none): Qwen3.8 model-card defaults (temp=0.7, top_p=0.8, presence_penalty=1.5).
+        body_off = {"reasoning_effort": "none"}
+        srv.template_kwargs(body_off)
+        s_off = srv.sampling_of(body_off)
+        self.assertEqual((s_off["temperature"], s_off["top_p"], s_off["presence_penalty"]), (0.7, 0.8, 1.5))
+
+        # Explicit client overrides (including presence_penalty=0) always win.
+        body_override = {"reasoning_effort": "none", "temperature": 0.9, "top_p": 0.92, "presence_penalty": 0.0}
+        srv.template_kwargs(body_override)
+        s_ov = srv.sampling_of(body_override)
+        self.assertEqual((s_ov["temperature"], s_ov["top_p"], s_ov["presence_penalty"]), (0.9, 0.92, 0.0))
+
+        # Greedy (temperature == 0) is never altered.
+        body_greedy = {"reasoning_effort": "xhigh", "temperature": 0.0}
+        srv.template_kwargs(body_greedy)
+        s_greedy = srv.sampling_of(body_greedy)
+        self.assertEqual((s_greedy["temperature"], s_greedy["presence_penalty"]), (0.0, 0.0))
+
+        # Env override QWEN_STATION_PRESENCE_PENALTY=0 disables the automatic thinking penalty.
+        with mock.patch.dict(os.environ, {"QWEN_STATION_PRESENCE_PENALTY": "0"}):
+            body_env = {"reasoning_effort": "low"}
+            srv.template_kwargs(body_env)
+            self.assertEqual(srv.sampling_of(body_env)["presence_penalty"], 0.0)
+
+        # Keep-alive isolation: a prior /tokenize or count_tokens call must not leak into /v1/completions.
+        srv.template_kwargs({"reasoning_effort": "none"})
+        s_comp = srv.sampling_of({"prompt": "Hello"})
+        self.assertEqual((s_comp["temperature"], s_comp["top_p"], s_comp["presence_penalty"]), (1.0, 0.95, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

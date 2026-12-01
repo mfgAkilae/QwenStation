@@ -271,6 +271,8 @@ class Q27Launcher:
             env["QWEN_STATION_SUBAGENT_CONTEXT"] = "0"
         env["VISION"] = "host" if self.config.vision else "off"
         env["MAX_TOKENS_FIT"] = "1" if self.config.fit_context else "0"
+        # Two-term NVFP4 activations in decode/verify nearly halve KL to BF16 with 0 prefill cost and ~5% decode cost.
+        env["Q27_ACT_A4X2"] = "decode"
         env["PYTHONUNBUFFERED"] = "1"
         if self.config.api_key:
             env["QWEN_STATION_API_KEY"] = self.config.api_key

@@ -531,7 +531,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
       <div class="profiles">
         <button class="prof" id="presetFast" data-profile="fast" type="button" aria-pressed="false">
           <b>Fast Coding</b>
-          <span>NVFP4 · DSpine · 1 slot · lowest latency</span>
+          <span>NVFP4 · DSpine · A4X2 decode · 1 slot</span>
         </button>
         <button class="prof" id="presetQuality" data-profile="quality" type="button" aria-pressed="false">
           <b>Max Quality</b>
@@ -662,9 +662,9 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
           <div class="s-field">
             <label for="precisionBoost">Precision boost (Q27_ACT_A4X2)</label>
             <select id="precisionBoost">
-              <option value="">Off (fastest)</option>
-              <option value="decode">Decode (higher quality)</option>
+              <option value="decode">Decode (default, higher quality)</option>
               <option value="all">All (decode + prefill)</option>
+              <option value="off">Off (1-term, max speed)</option>
             </select>
           </div>
         </div>
@@ -1568,9 +1568,9 @@ const radio = (name) => (sheet.querySelector(`input[name="${name}"]:checked`) ||
 const setRadio = (name, value) => { for (const input of sheet.querySelectorAll(`input[name="${name}"]`)) input.checked = input.value === value; };
 
 const PROFILES = {
-  fast: { weights: "gittensor", spec: "dspine", kv_cache: "nvfp4", slots: 1, main_first: false, subagent_context: 0, precision: "" },
+  fast: { weights: "gittensor", spec: "dspine", kv_cache: "nvfp4", slots: 1, main_first: false, subagent_context: 0, precision: "decode" },
   quality: { weights: "gdnfp4", spec: "dspine", kv_cache: "fp8", slots: 1, main_first: false, subagent_context: 0, precision: "decode" },
-  multi: { weights: "gittensor", spec: "dspine", kv_cache: "nvfp4", slots: 2, main_first: true, subagent_context: 0, precision: "" },
+  multi: { weights: "gittensor", spec: "dspine", kv_cache: "nvfp4", slots: 2, main_first: true, subagent_context: 0, precision: "decode" },
 };
 
 function readA4x2(envText) {
@@ -1578,14 +1578,16 @@ function readA4x2(envText) {
     const m = /^Q27_ACT_A4X2=(.+)$/i.exec(part);
     if (m) {
       const val = m[1].trim().toLowerCase();
-      if (val === "decode" || val === "all") return val;
+      if (val === "off" || val === "0") return "off";
+      if (val === "all" || val === "1") return "all";
+      if (val === "decode" || val === "2") return "decode";
     }
   }
-  return "";
+  return "decode";
 }
 function writeA4x2(envText, mode) {
   const kept = String(envText || "").trim().split(/\s+/).filter((p) => p && !/^Q27_ACT_A4X2=/i.test(p));
-  if (mode === "decode" || mode === "all") kept.push(`Q27_ACT_A4X2=${mode}`);
+  if (mode === "off" || mode === "all") kept.push(`Q27_ACT_A4X2=${mode}`);
   return kept.join(" ");
 }
 function applyProfile(name) {

@@ -435,8 +435,20 @@ def _normalize_template_kwargs(
     return out
 
 
+def _float_env(name: str, default: float, lo: float = -2.0, hi: float = 2.0) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return default
+    return max(lo, min(hi, val))
+
+
 def _install_reasoning_compat(server_module) -> None:
-    """Normalize reasoning_effort / thinking across OpenAI Chat, Responses, and Anthropic endpoints."""
+    """Normalize reasoning_effort / thinking across OpenAI Chat, Responses, and Anthropic endpoints,
+    and apply Qwen3.8 anti-loop presence_penalty defaults when the client omits them."""
 
     def compat_template_kwargs(body, thinking_default=True):
         kw = dict(body.get("chat_template_kwargs") or {})
@@ -448,14 +460,18 @@ def _install_reasoning_compat(server_module) -> None:
             ttype = body["thinking"].get("type")
             if ttype in ("enabled", "adaptive", "disabled"):
                 enable = ttype != "disabled"
-        return _normalize_template_kwargs(kw, effort=effort, enable_thinking=enable, thinking_default=thinking_default)
+        resolved = _normalize_template_kwargs(kw, effort=effort, enable_thinking=enable, thinking_default=thinking_default)
+        _REQ_LOCAL.thinking_for = (body, resolved.get("enable_thinking", True) is not False)
+        return resolved
 
     def compat_responses_kwargs(body, thinking_default=True):
         kw = dict(body.get("chat_template_kwargs") or {})
         effort = (body.get("reasoning") or {}).get("effort") if isinstance(body.get("reasoning"), dict) else None
         if effort is None:
             effort = body.get("reasoning_effort")
-        return _normalize_template_kwargs(kw, effort=effort, thinking_default=thinking_default)
+        resolved = _normalize_template_kwargs(kw, effort=effort, thinking_default=thinking_default)
+        _REQ_LOCAL.thinking_for = (body, resolved.get("enable_thinking", True) is not False)
+        return resolved
 
     def compat_anthropic_kwargs(body, thinking_default=True):
         kw = {}
@@ -470,11 +486,37 @@ def _install_reasoning_compat(server_module) -> None:
             elif key in _REASONING_MAP:
                 kw["reasoning_effort"] = _REASONING_MAP[key]
         kw.update(body.get("chat_template_kwargs") or {})
-        return _normalize_template_kwargs(kw, thinking_default=thinking_default)
+        resolved = _normalize_template_kwargs(kw, thinking_default=thinking_default)
+        _REQ_LOCAL.thinking_for = (body, resolved.get("enable_thinking", True) is not False)
+        return resolved
 
     server_module.template_kwargs = compat_template_kwargs
     server_module.responses_template_kwargs = compat_responses_kwargs
     server_module.anthropic_template_kwargs = compat_anthropic_kwargs
+
+    orig_sampling_of = getattr(server_module, "sampling_of", None)
+    if orig_sampling_of is not None:
+        def compat_sampling_of(body, top_k_key="top_k"):
+            entry = getattr(_REQ_LOCAL, "thinking_for", None)
+            _REQ_LOCAL.thinking_for = None
+            thinking = entry[1] if (isinstance(entry, tuple) and entry[0] is body) else None
+            result = dict(orig_sampling_of(body, top_k_key))
+            # Never alter greedy (temperature == 0) or explicit client overrides.
+            if result.get("temperature", 0.0) <= 0.0:
+                return result
+            if thinking is False:
+                if body.get("temperature") is None:
+                    result["temperature"] = 0.7
+                if body.get("top_p") is None:
+                    result["top_p"] = 0.8
+                if body.get("presence_penalty") is None:
+                    result["presence_penalty"] = _float_env("QWEN_STATION_NONTHINK_PRESENCE_PENALTY", 1.5)
+            elif thinking is True:
+                if body.get("presence_penalty") is None:
+                    result["presence_penalty"] = _float_env("QWEN_STATION_PRESENCE_PENALTY", 0.2)
+            return result
+
+        server_module.sampling_of = compat_sampling_of
 
 
 def _install_auth(server_module, api_key: str) -> None:

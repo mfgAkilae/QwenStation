@@ -732,6 +732,14 @@ class SpecializedModelsTests(unittest.TestCase):
             self.assertTrue(models["huihui"]["active"])
             self.assertFalse(models["aeon"]["installed"])
 
+            # settings_json().weights_options exposes all 6 models with bytes + short so Settings dropdown stays valid.
+            sjson = station.settings_json()
+            self.assertEqual(sjson["values"]["weights"], "huihui")
+            opts = {o["id"]: o for o in sjson["weights_options"]}
+            self.assertEqual(set(opts), {"gittensor", "gdnfp4", "whitehat", "huihui", "fleetml", "aeon"})
+            self.assertGreater(opts["huihui"]["bytes"], 10_000_000_000)
+            self.assertEqual(opts["huihui"]["short"], "Huihui Abliterated")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -187,6 +187,12 @@ test("specialized models area lists all 4 verified variants and switches cleanly
   const whitehatBtn = page.locator('[data-model-id="whitehat"] [data-switch-model="whitehat"]');
   await whitehatBtn.click();
   await page.locator("#activeModelChip").filter({hasText:/Whitehat Cybersecurity/}).waitFor({timeout:15000});
+  // Opening Settings while a specialized model is active must populate #weights and allow saving cleanly.
+  await page.locator("#openSettings").click();
+  assert.equal(await page.locator("#weights option").count(), 6);
+  assert.equal(await page.locator("#weights").inputValue(), "whitehat");
+  await page.locator("#settingsSave").click();
+  await page.locator("dialog").waitFor({state:"hidden"});
   await page.locator('#stdModels [data-switch-model="gittensor"]').click();
   await page.locator("#activeModelChip").filter({hasText:/Gittensor NVFP4/}).waitFor({timeout:15000});
 });

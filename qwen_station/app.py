@@ -288,7 +288,8 @@ class Station:
             "mode": self.config.mode,
             "model": MODEL_ID,
             "subagent_model": SUBAGENT_MODEL_ID,
-            "weights_options": [{"id": key, "label": info["label"], "note": info["note"]}
+            "weights_options": [{"id": key, "label": info["label"], "short": info.get("short", info["label"]),
+                                 "bytes": int(info["bytes"]), "note": info["note"]}
                                 for key, info in WEIGHT_PROFILES.items()],
             "spec_options": [{"id": key, "label": info["label"], "note": info["note"]}
                              for key, info in SPEC_PROFILES.items()],
@@ -784,7 +785,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", help="Path to a qwen-station.json")
     parser.add_argument("--preset", choices=sorted(PRESETS))
     parser.add_argument("--weights", choices=tuple(WEIGHT_PROFILES),
-                        help="Weight profile: gittensor (default, NVFP4) or gdnfp4")
+                        help=f"Weight profile: {', '.join(WEIGHT_PROFILES)}")
     parser.add_argument("--spec", choices=tuple(SPEC_PROFILES),
                         help="Speculative drafter: dspine (default), dflash2, or none")
     parser.add_argument("--api-host", dest="api_host",

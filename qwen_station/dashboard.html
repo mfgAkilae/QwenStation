@@ -1815,7 +1815,7 @@ function updateSettings() {
 
   // Live 1-line summary in Advanced drawer header
   const wtOpt = (settingsData.weights_options || []).find((o) => o.id === $("weights").value);
-  const wtLabel = wtOpt ? wtOpt.label : $("weights").value;
+  const wtLabel = wtOpt ? (wtOpt.short || wtOpt.label) : $("weights").value;
   const specLabel = { dspine: "DSpine", dflash2: "DFlash2", none: "No spec" }[$("spec").value] || $("spec").value;
   const kvLabel = $("kvCache").value === "fp8" ? "FP8 KV" : "NVFP4 KV";
   const sumParts = [
@@ -1872,7 +1872,15 @@ function fillSettings(data) {
   $("apiPort").value = v.api_port;
   keyDraft = undefined;
   $("stationPort").value = v.station_port;
-  $("weights").value = v.weights;
+  const wtSel = $("weights");
+  if (data.weights_options && data.weights_options.length) {
+    wtSel.innerHTML = "";
+    for (const opt of data.weights_options) {
+      const size = opt.bytes ? ` (${nf1.format(opt.bytes / 1e9)} GB)` : "";
+      wtSel.add(new Option(`${opt.label}${size}`, opt.id));
+    }
+  }
+  wtSel.value = v.weights;
   $("spec").value = v.spec;
   $("slots").value = v.slots;
   $("mainFirst").checked = !!v.main_first;

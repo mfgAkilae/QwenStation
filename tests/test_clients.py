@@ -29,12 +29,15 @@ class ClientRegistrationTests(unittest.TestCase):
         model = opencode["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]
         self.assertEqual(opencode["provider"]["vllm"]["options"]["baseURL"], URL)
         self.assertEqual(model["limit"], {"context": 262144, "output": 32768})
-        self.assertEqual(model["variants"]["high"], {"disabled": True})
+        self.assertEqual(list(model["variants"]), ["off", "low", "medium", "xhigh"])
+        self.assertEqual(model["variants"]["off"], {"reasoningEffort": "none"})
         self.assertEqual(model["variants"]["xhigh"], {"reasoningEffort": "xhigh"})
+        self.assertNotIn("high", model["variants"])
         pi = json.loads(self.pi.read_text(encoding="utf-8"))
         entry = pi["providers"]["vllm"]["models"][0]
         self.assertEqual(entry["contextWindow"], 262144)
-        self.assertEqual(entry["thinkingLevelMap"]["high"], None)
+        self.assertEqual(entry["thinkingLevelMap"], {"off": "none", "minimal": None, "low": "low", "medium": "medium",
+                                                     "high": None, "xhigh": "xhigh", "max": None})
         self.assertEqual(pi["providers"]["vllm"]["api"], "openai-completions")
         before = (self.opencode.read_bytes(), self.pi.read_bytes())
         second = self.register()
@@ -42,6 +45,28 @@ class ClientRegistrationTests(unittest.TestCase):
         self.assertNotIn("changed", second["pi"])
         self.assertEqual(before, (self.opencode.read_bytes(), self.pi.read_bytes()))
         self.assertEqual(list(self.pi.parent.glob("*.bak-station-*")), [])  # nothing existed before the first write
+
+    def test_opencode_cleans_legacy_disabled_high_variant_and_preserves_custom_ones(self):
+        legacy = {
+            "provider": {
+                "vllm": {
+                    "models": {
+                        "qwen38-gittensor-dflash": {
+                            "variants": {
+                                "low": {"reasoningEffort": "low", "temperature": 0.7},
+                                "high": {"disabled": True},
+                                "custom": {"reasoningEffort": "xhigh"},
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        updated = clients.apply_opencode(legacy, URL, 262144, 1)
+        variants = updated["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]["variants"]
+        self.assertEqual(list(variants), ["off", "low", "medium", "xhigh", "custom"])
+        self.assertEqual(variants["low"], {"reasoningEffort": "low", "temperature": 0.7})
+        self.assertNotIn("high", variants)
 
     def test_keeps_foreign_content_makes_one_backup_and_preserves_formatting(self):
         original = {"$schema": "x", "providers": {"other": {"baseUrl": "http://127.0.0.1:47831/v1",
@@ -191,8 +216,9 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(own["apiKeyEnv"], "QWEN_STATION_API_KEY")  # it refuses a route without a key
         self.assertEqual((self.dsh / ".env").read_text(encoding="utf-8"), "QWEN_STATION_API_KEY=local\n")
         model = own["models"][0]
+        self.assertEqual(own["reasoning"], "medium")
         self.assertEqual((model["id"], model["contextWindow"], model["input"]), ("qwen38-gittensor-dflash", 196608, ["text"]))
-        self.assertEqual(model["reasoningEfforts"], {"low": "low", "medium": "medium", "xhigh": "xhigh"})
+        self.assertEqual(model["reasoningEfforts"], {"off": "none", "low": "low", "medium": "medium", "xhigh": "xhigh"})
         self.assertEqual(len(list(self.patch_file.parent.glob("*.bak-station-*"))), 1)
         # Again: nothing to do. With another context: only our block changes.
         self.assertNotIn("changed", self.register(agents=["deepseek"])["deepseek"])
@@ -240,7 +266,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((groups[1]["name"], groups[1]["vendor"]), ("Qwen Station", "customendpoint"))
         self.assertEqual(model["url"], URL + "/chat/completions")
         self.assertEqual((model["id"], model["contextWindow"], model["vision"]), ("qwen38-gittensor-dflash", 196608, True))
-        self.assertEqual(model["supportsReasoningEffort"], ["low", "medium", "xhigh"])
+        self.assertEqual(model["supportsReasoningEffort"], ["none", "low", "medium", "xhigh"])
         self.assertNotIn("changed", self.register(agents=["copilot"], vision=True)["copilot"])
         self.assertEqual(clients.register_all(URL, 196608, 1, agents=["copilot"], copilot_folders=[])["copilot"]["status"],
                          "missing")

@@ -554,6 +554,36 @@ class RunnerSubagentTests(unittest.TestCase):
                         proc.join(timeout=5)
                 self.assertEqual(proc.exitcode, 0)
 
+    def test_reasoning_compat_normalizes_all_endpoints_and_off_spellings(self):
+        runner = _load_runner()
+        srv = types.SimpleNamespace()
+        runner._install_reasoning_compat(srv)
+
+        # OpenAI /v1/chat/completions
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "none"}), {"enable_thinking": False})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "off"}), {"enable_thinking": False})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "low"}), {"reasoning_effort": "low", "enable_thinking": True})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "minimal"}), {"reasoning_effort": "low", "enable_thinking": True})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "medium"}), {"reasoning_effort": "medium", "enable_thinking": True})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "high"}), {"reasoning_effort": "xhigh", "enable_thinking": True})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "xhigh"}), {"reasoning_effort": "xhigh", "enable_thinking": True})
+        self.assertEqual(srv.template_kwargs({"reasoning_effort": "max"}), {"reasoning_effort": "xhigh", "enable_thinking": True})
+        # Nested reasoning.effort, top-level enable_thinking, and chat_template_kwargs.reasoning_effort="none"
+        self.assertEqual(srv.template_kwargs({"reasoning": {"effort": "off"}}), {"enable_thinking": False})
+        self.assertEqual(srv.template_kwargs({"reasoning": {"effort": "low"}}), {"reasoning_effort": "low", "enable_thinking": True})
+        self.assertEqual(srv.template_kwargs({"enable_thinking": False}), {"enable_thinking": False})
+        self.assertEqual(srv.template_kwargs({"chat_template_kwargs": {"reasoning_effort": "none"}}), {"enable_thinking": False})
+
+        # OpenAI /v1/responses
+        self.assertEqual(srv.responses_template_kwargs({"reasoning": {"effort": "off"}}), {"enable_thinking": False})
+        self.assertEqual(srv.responses_template_kwargs({"reasoning": {"effort": "none"}}), {"enable_thinking": False})
+        self.assertEqual(srv.responses_template_kwargs({"reasoning": {"effort": "xhigh"}}), {"reasoning_effort": "xhigh", "enable_thinking": True})
+
+        # Anthropic /v1/messages
+        self.assertEqual(srv.anthropic_template_kwargs({"thinking": {"type": "disabled"}}), {"enable_thinking": False})
+        self.assertEqual(srv.anthropic_template_kwargs({"output_config": {"effort": "none"}}), {"enable_thinking": False})
+        self.assertEqual(srv.anthropic_template_kwargs({"output_config": {"effort": "high"}}), {"reasoning_effort": "xhigh", "enable_thinking": True})
+
 
 if __name__ == "__main__":
     unittest.main()

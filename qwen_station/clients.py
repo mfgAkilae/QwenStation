@@ -25,7 +25,9 @@ from .q27_engine import DEFAULT_SPEC
 PROVIDER_ID = "vllm"  # OpenCode and Pi; kept identical to 2.x so existing agent configs work seamlessly
 PROVIDER_NAME = "Qwen Station q27 RTX 5090"
 GENERATED_PREFIX = "qs-"  # keys the settings menu generates start like this
-REASONING_LEVELS = ("low", "medium", "xhigh")  # the only values this Qwen chat template accepts
+REASONING_LEVELS = ("low", "medium", "xhigh")  # native Qwen3.8 thinking levels accepted by chat_template.jinja
+# Agent level name -> OpenAI reasoning_effort wire value (q27 maps "none" to enable_thinking=False).
+REASONING_MAP = (("off", "none"), ("low", "low"), ("medium", "medium"), ("xhigh", "xhigh"))
 PLACEHOLDERS = {"EMPTY", "dummy", "not-needed", "lm-studio", "ollama", "local"}
 _CREDENTIAL_KEY = re.compile(
     r"(?:x[-_])?api[_-]?key|password|secret|token|(?:auth|access|refresh|id)[_-]?token|"
@@ -210,11 +212,19 @@ def _opencode_model(entry: dict, name: str, context: int, vision: bool) -> None:
         entry["modalities"] = {"input": ["text", "image"] if vision else ["text"], "output": ["text"]}
     _child(entry, "options").setdefault("reasoningEffort", "medium")
     variants = _child(entry, "variants")
-    for level in REASONING_LEVELS:
-        variant = _child(variants, level)
-        variant["reasoningEffort"] = level
+    ordered: dict = {}
+    for level, effort in REASONING_MAP:
+        existing = variants.get(level) if isinstance(variants.get(level), dict) else {}
+        variant = dict(existing)
+        variant["reasoningEffort"] = effort
         variant.pop("disabled", None)
-    _child(variants, "high")["disabled"] = True  # OpenCode's generic "high" is not a valid value here
+        ordered[level] = variant
+    # OpenCode v2 turns {"high": {"disabled": true}} into a live broken variant; drop our legacy stub.
+    for key, value in variants.items():
+        if key in ordered or (key == "high" and value == {"disabled": True}):
+            continue
+        ordered[key] = value
+    entry["variants"] = ordered
     limit = _child(entry, "limit")
     limit["context"] = context
     if not isinstance(limit.get("output"), int):
@@ -271,8 +281,8 @@ def _entry(models: list, model_id: str) -> dict:
 def _pi_model(entry: dict, name: str, context: int, vision: bool) -> None:
     entry["name"] = name
     entry["reasoning"] = True
-    # Pi levels -> reasoning_effort. null marks a level this checkpoint cannot do; Pi then clamps.
-    entry["thinkingLevelMap"] = {"off": None, "minimal": None, "low": "low", "medium": "medium",
+    # Pi levels -> reasoning_effort ("none" disables thinking in q27); null marks unsupported levels so Pi clamps.
+    entry["thinkingLevelMap"] = {"off": "none", "minimal": None, "low": "low", "medium": "medium",
                                  "high": None, "xhigh": "xhigh", "max": None}
     entry["input"] = ["text", "image"] if vision else ["text"]
     entry["cost"] = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
@@ -314,7 +324,7 @@ def _copilot_model(entry: dict, name: str, context: int, vision: bool, base_url:
     entry["contextWindow"] = context
     entry["maxOutputTokens"] = OUTPUT_LIMIT
     entry["thinking"] = True
-    entry["supportsReasoningEffort"] = list(REASONING_LEVELS)
+    entry["supportsReasoningEffort"] = [effort for _, effort in REASONING_MAP]
     entry["reasoningEffortFormat"] = "chat-completions"
 
 
@@ -328,19 +338,20 @@ def deepseek_provider(base_url: str, context: int, max_seqs: int, variant: str =
                       subagent: int = 0) -> dict:
     # DeepSeek Harness refuses a route without a key, also when the server needs none; the .env then holds "local".
     provider: dict = {"displayName": PROVIDER_NAME, "api": "openai-completions", "baseURL": base_url,
-                      "apiKeyEnv": DSH_KEY_NAME}
+                      "apiKeyEnv": DSH_KEY_NAME, "reasoning": "medium"}
     provider["compat"] = {"supportsStore": False, "supportsDeveloperRole": False, "supportsReasoningEffort": True,
                           "maxTokensField": "max_tokens", "thinkingFormat": "openai"}
+    efforts = dict(REASONING_MAP)
     models = [{"id": MODEL_ID, "name": model_name(context, max_seqs, variant, kv_cache, spec=spec),
                "contextWindow": context, "maxTokens": OUTPUT_LIMIT,
                "input": ["text", "image"] if vision else ["text"],
-               "reasoningEfforts": {level: level for level in REASONING_LEVELS}}]
+               "reasoningEfforts": efforts}]
     if subagent:
         models.append({"id": SUBAGENT_MODEL_ID,
                        "name": model_name(subagent, max_seqs, variant, kv_cache, "subagent", spec=spec),
                        "contextWindow": subagent, "maxTokens": OUTPUT_LIMIT,
                        "input": ["text", "image"] if vision else ["text"],
-                       "reasoningEfforts": {level: level for level in REASONING_LEVELS}})
+                       "reasoningEfforts": dict(efforts)})
     provider["models"] = models
     return provider
 
@@ -369,11 +380,12 @@ def yaml_lines(value, indent: int) -> list[str]:
     lines: list[str] = []
     if isinstance(value, dict):
         for key, item in value.items():
+            key_text = _yaml_scalar(key)
             if isinstance(item, (dict, list)) and item:
-                lines.append(f"{pad}{key}:")
+                lines.append(f"{pad}{key_text}:")
                 lines += yaml_lines(item, indent + 2)
             else:
-                lines.append(f"{pad}{key}: {_yaml_scalar(item)}")
+                lines.append(f"{pad}{key_text}: {_yaml_scalar(item)}")
     else:
         for item in value:
             if isinstance(item, dict) and item:

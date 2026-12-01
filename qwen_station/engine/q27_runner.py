@@ -393,6 +393,90 @@ def _install_subagent(
         engine_cls.submit = priority_submit
 
 
+_REASONING_OFF = {"none", "off", "disabled"}
+_REASONING_MAP = {
+    "minimal": "low",
+    "low": "low",
+    "medium": "medium",
+    "high": "xhigh",
+    "xhigh": "xhigh",
+    "max": "xhigh",
+}
+
+
+def _normalize_template_kwargs(
+    kw: dict,
+    effort: object = None,
+    enable_thinking: object = None,
+    thinking_default: bool = True,
+) -> dict:
+    """Resolve client reasoning_effort / thinking flags into valid Qwen3.8 chat_template_kwargs."""
+    out = dict(kw)
+    if "enable_thinking" not in out and isinstance(enable_thinking, bool):
+        out["enable_thinking"] = enable_thinking
+    if "reasoning_effort" not in out and "enable_thinking" not in out and isinstance(effort, str):
+        key = effort.strip().lower()
+        if key in _REASONING_OFF:
+            out["enable_thinking"] = False
+        elif key in _REASONING_MAP:
+            out["reasoning_effort"] = _REASONING_MAP[key]
+    if "reasoning_effort" in out:
+        raw = out["reasoning_effort"]
+        if isinstance(raw, str):
+            key = raw.strip().lower()
+            if key in _REASONING_OFF:
+                out.pop("reasoning_effort", None)
+                out["enable_thinking"] = False
+            elif key in _REASONING_MAP:
+                out["reasoning_effort"] = _REASONING_MAP[key]
+        elif raw is None:
+            out.pop("reasoning_effort", None)
+    out.setdefault("enable_thinking", thinking_default)
+    return out
+
+
+def _install_reasoning_compat(server_module) -> None:
+    """Normalize reasoning_effort / thinking across OpenAI Chat, Responses, and Anthropic endpoints."""
+
+    def compat_template_kwargs(body, thinking_default=True):
+        kw = dict(body.get("chat_template_kwargs") or {})
+        effort = body.get("reasoning_effort")
+        if effort is None and isinstance(body.get("reasoning"), dict):
+            effort = body["reasoning"].get("effort")
+        enable = body.get("enable_thinking") if isinstance(body.get("enable_thinking"), bool) else None
+        if enable is None and isinstance(body.get("thinking"), dict):
+            ttype = body["thinking"].get("type")
+            if ttype in ("enabled", "adaptive", "disabled"):
+                enable = ttype != "disabled"
+        return _normalize_template_kwargs(kw, effort=effort, enable_thinking=enable, thinking_default=thinking_default)
+
+    def compat_responses_kwargs(body, thinking_default=True):
+        kw = dict(body.get("chat_template_kwargs") or {})
+        effort = (body.get("reasoning") or {}).get("effort") if isinstance(body.get("reasoning"), dict) else None
+        if effort is None:
+            effort = body.get("reasoning_effort")
+        return _normalize_template_kwargs(kw, effort=effort, thinking_default=thinking_default)
+
+    def compat_anthropic_kwargs(body, thinking_default=True):
+        kw = {}
+        th = body.get("thinking")
+        if isinstance(th, dict) and th.get("type") in ("enabled", "adaptive", "disabled"):
+            kw["enable_thinking"] = th["type"] != "disabled"
+        effort = (body.get("output_config") or {}).get("effort") if isinstance(body.get("output_config"), dict) else None
+        if isinstance(effort, str):
+            key = effort.strip().lower()
+            if key in _REASONING_OFF:
+                kw["enable_thinking"] = False
+            elif key in _REASONING_MAP:
+                kw["reasoning_effort"] = _REASONING_MAP[key]
+        kw.update(body.get("chat_template_kwargs") or {})
+        return _normalize_template_kwargs(kw, thinking_default=thinking_default)
+
+    server_module.template_kwargs = compat_template_kwargs
+    server_module.responses_template_kwargs = compat_responses_kwargs
+    server_module.anthropic_template_kwargs = compat_anthropic_kwargs
+
+
 def _install_auth(server_module, api_key: str) -> None:
     """Require Authorization: Bearer <key> or x-api-key: <key> on API routes when configured."""
     if not api_key:
@@ -497,6 +581,7 @@ def main() -> int:
         subagent_context = 0
     main_first = os.environ.get("QWEN_STATION_MAIN_FIRST", "").strip() == "1"
 
+    _install_reasoning_compat(q27_server)
     _install_subagent(q27_server, subagent_model, subagent_context=subagent_context, main_first=main_first)
     if main_first:
         # Import ourselves as an importable module (not __main__) so multiprocessing "spawn"

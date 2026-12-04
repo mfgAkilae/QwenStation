@@ -14,6 +14,33 @@ from qwen_station.supervisor import LogBuffer, Q27Launcher, Supervisor
 
 
 class Qwen4Tests(unittest.TestCase):
+    def test_bundled_basalt_owns_its_model_and_respects_settings(self):
+        config = Config(prefix="station", weights="qwen4-basalt", slots=6, basalt_memory="ssd",
+                        spec="none", vision=False, api_key="test-key", api_port=9999)
+        launcher = Q27Launcher(config)
+        server = Supervisor(config, launcher=launcher)
+        args = launcher.command(server.effective_preset())
+        self.assertEqual(config.engine_label, "Basalt 0.6.2")
+        self.assertEqual(config.active_slots, 4)
+        self.assertIn("ssd", args)
+        self.assertEqual(args[args.index("--max-context") + 1], "1048576")
+        self.assertEqual(args[args.index("--port") + 1], "9999")
+        self.assertEqual(args[args.index("--vision") + 1], "off")
+        self.assertEqual(args[args.index("--spec") + 1], "0")
+        self.assertNotIn(config.api_key, args)
+        self.assertNotIn("--expert-cache", args)
+        launcher.card = {"mem_free": 12288}
+        limited = launcher.command(server.effective_preset())
+        self.assertEqual(limited[limited.index("--expert-cache") + 1], "3640")
+        self.assertIn("--diag-fixed-experts", limited)
+        self.assertEqual(limited[limited.index("--max-context") + 1], "1048576")
+        launcher.card = {"mem_free": 30000}
+        self.assertNotIn("--expert-cache", launcher.command(server.effective_preset()))
+        self.assertEqual(launcher.environment()["QWEN_STATION_BASALT_API_KEY"], config.api_key)
+        with patch("qwen_station.supervisor.http_get", side_effect=[
+                (200, json.dumps({"data": [{"id": config.model_id}]}).encode()), (200, b"{}")]):
+            self.assertEqual(server.probe_api()[0], "foreign")
+
     def test_selecting_and_leaving_qwen4_in_the_same_launcher(self):
         config = Config(prefix="station", weights=qwen4.KEY, slots=2, main_first=True)
         launcher = Q27Launcher(config)
@@ -36,7 +63,7 @@ class Qwen4Tests(unittest.TestCase):
         self.assertIn("--runtime-dir", launcher.command(supervisor.effective_preset()))
 
     def test_default_coding_window_never_splits_across_agents(self):
-        for key in qwen4.PROFILES:
+        for key in qwen4.GGUF_PROFILES:
             config = Config(prefix="station", weights=key, slots=8, main_first=True)
             server = Supervisor(config, launcher=Q27Launcher(config))
             preset = server.effective_preset()
@@ -58,7 +85,7 @@ class Qwen4Tests(unittest.TestCase):
             self.assertEqual(config.effective_spec, "mtp")
 
     def test_coding_offloads_more_experts_under_vram_pressure(self):
-        for key, profile in qwen4.PROFILES.items():
+        for key, profile in qwen4.GGUF_PROFILES.items():
             config = Config(prefix="station", weights=key, slots=2)
             launcher = Q27Launcher(config)
             tuning = config.qwen4_tuning
@@ -69,10 +96,15 @@ class Qwen4Tests(unittest.TestCase):
             layers, minimum = qwen4.expert_placement(config, 0)
             self.assertEqual(layers, 40)
             self.assertGreater(minimum, 0)
+            launcher.card = {"mem_free": 11500}
+            args = launcher.command(Supervisor(config, launcher=launcher).effective_preset())
+            self.assertEqual(args[args.index("--ubatch-size") + 1], "128")
+            self.assertEqual(args[args.index("--ctx-size") + 1], "1048576")
+            self.assertLessEqual(minimum, 11500)
             self.assertEqual(qwen4.expert_placement(config, None)[0], tuning.cpu_layers)
 
     def test_ram_coding_keeps_host_weights_and_full_nvfp4_gpu_cache(self):
-        for key, profile in qwen4.PROFILES.items():
+        for key, profile in qwen4.GGUF_PROFILES.items():
             config = Config(prefix="station", weights=key, slots=8, qwen4_profile="coding-ram")
             config.validate()
             launcher = Q27Launcher(config)
@@ -103,7 +135,7 @@ class Qwen4Tests(unittest.TestCase):
                     self.assertEqual(station.setup.check(), "needed")
 
     def test_agent_slots_share_one_full_context_for_every_quant(self):
-        for key in qwen4.PROFILES:
+        for key in qwen4.GGUF_PROFILES:
             config = Config(prefix="station", weights=key, slots=4, qwen4_profile="coding-agents")
             launcher = Q27Launcher(config)
             server = Supervisor(config, launcher=launcher)
@@ -193,7 +225,8 @@ basalt_requests_finished_total{model_name="qwen4",finished_reason="stop"} 2
             def install():
                 qwen4.install_runtime(prefix, lambda *_: None, lambda: False, lambda *_: None)
 
-            with patch.dict(qwen4.ASSETS, windows=assets, linux=assets), patch("urllib.request.urlopen", response):
+            with patch.object(qwen4, "bundles", return_value=prefix / "unbundled"), \
+                    patch.dict(qwen4.ASSETS, windows=assets, linux=assets), patch("urllib.request.urlopen", response):
                 with patch.dict(assets, {"cudart-test.zip": "0" * 64}), self.assertRaisesRegex(ValueError, "SHA256"):
                     install()
                 self.assertFalse(server.parent.exists())
@@ -228,7 +261,7 @@ basalt_requests_finished_total{model_name="qwen4",finished_reason="stop"} 2
                     self.assertEqual(download.call_args.kwargs["include"], sizes)
 
     def test_each_quant_uses_its_own_alias_weights_and_cpu_experts(self):
-        for key, profile in qwen4.PROFILES.items():
+        for key, profile in qwen4.GGUF_PROFILES.items():
             with self.subTest(key=key):
                 config = Config(prefix="station", weights=key, qwen4_profile="throughput")
                 launcher = Q27Launcher(config)

@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, clients, installer, metrics, qwen4, settings, updater
+from . import __version__, basalt, clients, installer, metrics, qwen4, settings, updater
 from .config import (
     AGENT_IDS,
     MODEL_ID,
@@ -129,13 +129,15 @@ class Station:
         live = None
         if state == "starting" and tick % 2 == 0:
             try:
-                if http_get(f"{base}/health", timeout=1.5, key=key)[0] == 200:
+                status, body = http_get(f"{base}/health", timeout=1.5, key=key)
+                if status == 200 and (self.config.mock or self.config.weights != basalt.KEY or json.loads(body).get("loaded") is True):
                     supervisor.mark_ready()
-            except (OSError, urllib.error.URLError):
+            except (OSError, ValueError, AttributeError):
                 pass
         elif state == "ready":
             try:
-                path = "/metrics?format=prometheus" if supervisor.external and supervisor.facts.get("external_engine") else "/metrics"
+                is_basalt = self.config.weights == basalt.KEY or bool(supervisor.facts.get("external_engine"))
+                path = "/metrics?format=prometheus" if is_basalt else "/metrics"
                 status, body = http_get(base + path, timeout=2.0, key=key)
                 if status != 200:
                     raise OSError(f"HTTP {status}")
@@ -157,7 +159,7 @@ class Station:
                 capacity = None
                 if self.config.qwen4_tuning and not supervisor.external and self.config.qwen4_tuning.shared_pool:
                     capacity = self.config.qwen4_tuning.pool_tokens
-                if supervisor.facts.get("external_engine") and supervisor.active_slots > 1:
+                if is_basalt and supervisor.active_slots > 1:
                     try:
                         status, body = http_get(base + "/v1/status", timeout=1.5, key=key)
                         if status == 200:
@@ -396,9 +398,22 @@ class Station:
         self.quit_event.wait(2.0)
         if not self.quit_event.is_set():
             self.apply_pending()
-            if not self.config.mock and self.setup.check() == "needed":
-                return  # newly chosen weights or drafter must be downloaded in Setup first
+            self._prepare_and_start()
+
+    def _prepare_and_start(self) -> None:
+        if self.config.mock or self.setup.check() != "needed":
             self.supervisor.start()
+        elif self.setup.reason == "app":
+            self.setup.install_app_only()
+            self.supervisor.start()
+        else:
+            with self._switch_lock:
+                self._switch_autostart = True
+            error = self.setup.start(self.setup.default_location())
+            if error:
+                with self._switch_lock:
+                    self._switch_autostart = False
+                self.setup._fail("verify", error)
 
     def _on_setup_done(self) -> None:
         self._models_cache = (0.0, set())
@@ -416,9 +431,9 @@ class Station:
         profile = qwen4.PROFILES.get(weights)
         if not profile or (self.supervisor.state == "ready" and not self.supervisor.external):
             return False
-        return self.supervisor.probe_api(profile["model_id"])[0] == "ours"
+        return self.supervisor.probe_api(profile["model_id"], weights)[0] == "ours"
 
-    def switch_model(self, weights_key: str) -> dict:
+    def switch_model(self, weights_key: str, location: str = "") -> dict:
         """One-click model switch: downloads the checkpoint if missing, then loads it automatically."""
         if weights_key not in WEIGHT_PROFILES:
             return {"ok": False, "error": f"Unknown model profile: {weights_key}"}
@@ -428,6 +443,8 @@ class Station:
                 return {"ok": False, "error": "A model download is already running. Cancel it first."}
             if self._switching_to:
                 return {"ok": False, "error": "A model switch is already in progress."}
+            if self.supervisor.state in ("preflight", "stopping"):
+                return {"ok": False, "error": "Wait for the current model operation to finish."}
             if self.config.mock:
                 self._mock_installed.add(weights_key)
                 with self._settings_lock:
@@ -437,9 +454,17 @@ class Station:
                 threading.Thread(target=self.restart_model, name="model-switch", daemon=True).start()
                 return {"ok": True, "action": "loading", "weights": weights_key}
 
-            installed = weights_key in self.setup.installed_weights() or self._external_qwen4_ready(weights_key)
+            changes = {"weights": weights_key}
+            prefix = None
+            if location:
+                location, error = self.setup.resolve_location(location, weights_key)
+                if error:
+                    return {"ok": False, "error": error}
+                prefix = Path(location)
+                changes.update(prefix=location, engine_location=location)
+            installed = weights_key in self.setup.installed_weights(prefix) or self._external_qwen4_ready(weights_key)
             if not installed:
-                disk_err = self.setup.disk_check_for_weights(weights_key)
+                disk_err = self.setup.disk_check_for_weights(weights_key, prefix)
                 if disk_err:
                     return {"ok": False, "error": disk_err}
                 blocked = [check for check in self.setup.prerequisites() if check["blocking"] and not check["ok"]]
@@ -447,11 +472,13 @@ class Station:
                     return {"ok": False, "error": "; ".join(f"{c['label']}: {c['detail']}" for c in blocked)}
 
             try:
-                save_settings({"weights": weights_key}, self.settings_file)
+                save_settings(changes, self.settings_file)
             except (OSError, ValueError) as exc:
                 return {"ok": False, "error": f"The settings file could not be written: {exc}"}
 
             with self._settings_lock:
+                if prefix:
+                    self.config.prefix = self.config.engine_location = str(prefix)
                 self.config.weights = weights_key
                 self.pending.pop("weights", None)
             self._models_cache = (0.0, set())
@@ -467,20 +494,7 @@ class Station:
                     return
                 self.apply_pending()
                 self._models_cache = (0.0, set())
-                needs_setup = self.setup.check() == "needed"
-                if needs_setup and self.setup.reason == "app":
-                    self.setup.install_app_only()
-                    needs_setup = False
-                if needs_setup:
-                    with self._switch_lock:
-                        self._switch_autostart = True
-                    error = self.setup.start(self.setup.default_location())
-                    if error:
-                        with self._switch_lock:
-                            self._switch_autostart = False
-                        self.supervisor.log.add(f"Model download could not start: {error}", "error")
-                else:
-                    self.supervisor.start()
+                self._prepare_and_start()
             finally:
                 with self._switch_lock:
                     if self._switching_to == weights_key:
@@ -608,7 +622,7 @@ class Station:
             if current != state:
                 state = current
                 if state == "needed":
-                    print(f"Setup needed. Open {self.url} and click \"Set up\", or start again with --setup.", flush=True)
+                    print(f"Setup needed. Open {self.url} and select a model, or start again with --setup.", flush=True)
 
     def run(self) -> int:
         self.serve()
@@ -812,7 +826,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True})
         elif url.path == "/api/model/switch":
             weights_key = str(payload.get("weights") or "").strip()
-            self._json(200, station.switch_model(weights_key))
+            self._json(200, station.switch_model(weights_key, str(payload.get("location") or "")))
         elif url.path == "/api/update/check":
             started = station.updater.check_async(manual=True)
             self._json(200, {"ok": True, "started": started})
@@ -885,6 +899,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Do not shrink the context automatically when VRAM is tight")
     parser.add_argument("--kv-cache", choices=("nvfp4", "fp8"), dest="kv_cache",
                         help="Qwen3.8 KV cache dtype (nvfp4 or fp8). Qwen4 uses NVFP4 keys and values.")
+    parser.add_argument("--basalt-memory", choices=basalt.MEMORY_MODES, help="Basalt embedding placement (default: auto)")
     parser.add_argument("--qwen4-profile", choices=qwen4.MODES,
                         help="Qwen4 runtime profile: coding, coding-ram, coding-agents (shared 1M pool), or throughput")
     parser.add_argument("--slots", type=int, dest="slots",
@@ -930,7 +945,7 @@ def main(argv: list[str] | None = None) -> int:
         overrides = {
             key: getattr(args, key)
             for key in (
-                "preset", "weights", "qwen4_profile", "spec", "lan", "api_host", "station_port", "api_port",
+                "preset", "weights", "qwen4_profile", "basalt_memory", "spec", "lan", "api_host", "station_port", "api_port",
                 "autostart", "open_window", "close_action", "mock", "extra_args", "model_base",
                 "extra_env", "fit_context", "vision", "slots", "main_first", "subagent_context",
                 "kv_cache", "register_clients", "agents",

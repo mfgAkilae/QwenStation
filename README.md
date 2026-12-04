@@ -1,15 +1,15 @@
 # Qwen Station q27 (`engine/q27` preview)
 
 Run **Qwen4 35B A3B** or **Qwen3.8 27B** on a single **RTX 5090**. Qwen Station starts the matching native
-engine on Windows or Linux. Qwen4 uses llama.cpp and Qwen3.8 uses [q27](https://github.com/mkyt/qwen3-27b-5090).
+engine on Windows or Linux. Both apps include Basalt, llama.cpp, [q27](https://github.com/mkyt/qwen3-27b-5090), Python and their CUDA runtime libraries. Open the app and click the model you want. Station prepares the engine, downloads missing model files and starts serving. It reuses complete local model files and resumes interrupted downloads.
 
-> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.13`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
+> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.14`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
 
 ## Features
 
 ### Qwen4 35B A3B
 
-Open **Models** and select a quantization. All four default to **Coding**, which dedicates the native
+The four llama.cpp quantizations default to **Coding**, which dedicates the native
 **1,048,576-token context** to a single request. A 32,768-token output budget leaves up to 1,015,808
 tokens for the formatted conversation, including system instructions, tool definitions and chat markers.
 On hosts with spare system RAM, select **Settings → Qwen4 context profile → Coding in system RAM**
@@ -22,7 +22,7 @@ OpenCode registration allows queued requests to wait up to six hours for respons
 
 For parallel coding agents, keep the desired Qwen4 quantization selected and choose **Settings → Quick setup → Multi-Agent**. Save and restart the model. The **Coding with agent slots** profile offers up to four concurrent requests on one RTX 5090. The main agent and its workers use the same API model ID and each sends its own conversation. They share one 1,048,576-token KV pool. A single conversation can use all available cells. Additional requests queue when all slots are busy. The CLI equivalent is `--qwen4-profile coding-agents --slots 4`.
 
-Station also recognizes an externally started Basalt Qwen4 NVFP4 server on its API port. The dashboard reads Basalt's actual runtime, context, KV dtype and live metrics. On a single RTX 5090 it decoded at 302 tok/s near one million tokens, with a reproducible exact-code retrieval failure on that test. [Windows and Linux Basalt agent setup](docs/engine-notes.md#basalt-agent-runtime-for-windows-and-linux) · [Speed and quality comparison](docs/engine-notes.md#basalt-on-one-rtx-5090)
+Choose **Qwen4 35B A3B (Basalt NVFP4)** to use the bundled Basalt runtime. It offers up to 1,048,576 tokens per request with an elastic NVFP4 attention KV pool. With at least 48 GiB of available system RAM, Station puts the embedding table in RAM and requests resident experts. Otherwise it streams the table from SSD. Change placement or agent slots in Settings. On one RTX 5090 Basalt decoded at 302 tok/s near one million tokens, with an exact-code retrieval failure on that workload. [Basalt setup and measurements](docs/engine-notes.md#basalt-on-one-rtx-5090)
 
 | Quantization | Model files on SSD¹ | API model ID | CLI `--weights` |
 | --- | ---: | --- | --- |
@@ -30,8 +30,9 @@ Station also recognizes an externally started Basalt Qwen4 NVFP4 server on its A
 | Q6_K | 53.9 GB | `qwen4-35b-a3b-q6-k` | `qwen4-q6` |
 | Q8_0 | 62.3 GB | `qwen4-35b-a3b-q8-0` | `qwen4-q8` |
 | NVFP4 | 43.5 GB | `qwen4-35b-a3b-nvfp4` | `qwen4-nvfp4` |
+| NVFP4 (Basalt) | 45.4 GB | `qwen4-35b-a3b-nvfp4` | `qwen4-basalt` |
 
-¹ Decimal GB per selection, including its MTP head and vision projector. All four together use 194.1 GB.
+¹ Decimal GB per GGUF selection, including its MTP head and vision projector. The four GGUF selections together use 194.1 GB.
 Setup downloads the selected GGUFs on demand. Q4/Q6/Q8 share the vision projector. Q6/Q8 also share an MTP head.
 The NVFP4 conversion preserves all 120 calibrated NVFP4 expert tensors and their scales from RadixArk.
 It includes its own vision projector, an embedded MTP head and a separate FP8 n-gram table.
@@ -87,27 +88,18 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Windows
 
-1. Download `Qwen-Station-Setup-3.0.0-q27.13.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.13) and run it.
-2. Choose the folder (default `<drive>:\QwenStation-q27`) and click **Set up** for the default Qwen3.8 profile. For a Qwen4-only installation, choose the quantization in **Models** or start the installer with `--weights qwen4-q6 --setup`.
-   - The default Qwen3.8 setup unpacks the bundled native `q27 0.8.1` engine (`q27.dll` + standalone Python) into `<folder>\engine\q27\`.
-   - Automatically copies existing local Gittensor NVFP4 weights if found (e.g. from Qwen Station 2.x), otherwise downloads from Hugging Face with resumable SHA256 verification.
-   - Downloads the pinned DSpine Block 16 drafter (4.05 GB).
-   - Installs the app into `%LOCALAPPDATA%\Programs\Qwen Station q27` with its own Start Menu / Desktop shortcuts and uninstall entry.
+Open the [Windows app](https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.14/Qwen-Station-Setup-3.0.0-q27.14.exe). Click a model on the first screen. Station uses its default folder and creates Start Menu and desktop shortcuts. To choose another folder, open **Setup options** before selecting a model.
 
 ## Install on Linux
 
-1. Download `Qwen-Station-3.0.0-q27.13-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.13).
-2. Make it executable and start it:
+Download the [Linux AppImage](https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.14/Qwen-Station-3.0.0-q27.14-x86_64.AppImage), make it executable, open it and click a model. Station adds a desktop entry and the command `~/.local/bin/qwen-station-q27`.
 
-   ```sh
-   chmod +x Qwen-Station-3.0.0-q27.13-x86_64.AppImage
-   ./Qwen-Station-3.0.0-q27.13-x86_64.AppImage
-   ```
+```sh
+chmod +x Qwen-Station-3.0.0-q27.14-x86_64.AppImage
+./Qwen-Station-3.0.0-q27.14-x86_64.AppImage
+```
 
-   On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup`. Add `--weights qwen4-q6` for Qwen4 Q6_K.
-   - Installs into `~/.local/share/qwen-station-q27/app` with command `~/.local/bin/qwen-station-q27` and desktop entry.
-   - Bundles standalone Python 3.12, `libq27.so`, `libcudart.so.13`, and all 5 Python runtime dependencies (`tokenizers`, `jinja2`, `llguidance`, `markupsafe`, `pillow`).
-   - Automatically symlinks existing local Gittensor weights from `~/.local/share/qwen-station/models/` or `/opt/qwen-station/models/` if present; otherwise downloads with resumable SHA256 verification.
+For a headless Basalt installation or a host without FUSE, use `--appimage-extract-and-run --weights qwen4-basalt --setup --no-window`. The app needs network access for missing model files. With the selected weights already in the configured model directory, engine setup and inference work offline.
 
 ## Qwen3.8 Main Session First & Subagent Model
 
@@ -153,8 +145,10 @@ qwen-station-q27 --uninstall
 
 ## Building from Source
 
-- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.13.exe` + `.sha256`).
-- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.13-x86_64.AppImage` + `.sha256`).
+Both builds use `packaging/bundle-runtimes.py` to prepare pinned Basalt, Python dependencies, llama.cpp and CUDA assets before packaging.
+
+- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.14.exe` + `.sha256`).
+- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.14-x86_64.AppImage` + `.sha256`).
 
 ## Credits & License
 

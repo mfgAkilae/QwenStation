@@ -10,7 +10,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import qwen4
+from . import basalt, qwen4
 from .q27_engine import DEFAULT_SPEC, DEFAULT_WEIGHTS, Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
 
 MODEL_ID = "qwen38-gittensor-dflash"
@@ -30,6 +30,8 @@ def model_subtitle(
     weights: str = DEFAULT_WEIGHTS,
     qwen4_profile: str = "coding",
 ) -> str:
+    if weights == basalt.KEY:
+        return f"Basalt NVFP4, elastic GPU KV, {'MTP' if spec != 'none' else 'no spec'}"
     if weights in qwen4.PROFILES:
         tuning = qwen4.PROFILES[weights]["modes"][qwen4_profile]
         spec_label = "MTP" if tuning.draft_tokens and spec != "none" else "no spec"
@@ -80,6 +82,7 @@ class Config:
     preset: str = "262k"
     weights: str = DEFAULT_WEIGHTS  # "gittensor" | "gdnfp4"
     qwen4_profile: str = "coding"
+    basalt_memory: str = "auto"
     spec: str = DEFAULT_SPEC  # "dspine" | "dflash2" | "none"
     lan: bool = False  # older switch: the same as api_host "0.0.0.0"
     api_host: str = ""  # where the API listens: 127.0.0.1, 0.0.0.0 or one address of this machine. Empty: by `lan`
@@ -113,6 +116,8 @@ class Config:
 
     @property
     def engine_label(self) -> str:
+        if self.weights == basalt.KEY:
+            return basalt.ENGINE
         return qwen4.ENGINE if self.weights in qwen4.PROFILES else f"q27 {Q27_VERSION}"
 
     @property
@@ -160,6 +165,8 @@ class Config:
             raise ValueError("mode must be 'native'")
         if self.weights not in WEIGHT_PROFILES:
             raise ValueError(f"weights must be one of: {', '.join(WEIGHT_PROFILES)}")
+        if self.basalt_memory not in basalt.MEMORY_MODES:
+            raise ValueError("basalt_memory must be auto, ram or ssd")
         if self.qwen4_profile not in qwen4.MODES:
             raise ValueError(f"qwen4_profile must be one of: {', '.join(qwen4.MODES)}")
         if self.spec not in SPEC_PROFILES:
@@ -232,6 +239,7 @@ _FILE_KEYS = {
     "preset": str,
     "weights": str,
     "qwen4_profile": str,
+    "basalt_memory": str,
     "spec": str,
     "lan": bool,
     "api_host": str,

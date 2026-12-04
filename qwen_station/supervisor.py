@@ -19,7 +19,7 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from . import clients, gpu, installer, q27_engine, qwen4
+from . import basalt, clients, gpu, installer, q27_engine, qwen4
 from .config import (ANY_HOST, KEY_FILE, LOCAL_HOST, MODEL_ID, PRESETS, SUBAGENT_MODEL_ID, Config, app_dir, data_dir,
                      resource_path)
 from .q27_engine import Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
@@ -235,6 +235,9 @@ class Q27Launcher:
         return installed
 
     def command(self, preset: dict) -> list[str]:
+        if self.config.weights == basalt.KEY:
+            return basalt.command(self.config, self.weights_path(), resource_path("engine") / "basalt_runner.py",
+                                  (self.card or {}).get("mem_free"))
         if self.config.weights in qwen4.PROFILES:
             return qwen4.command(self.config, self.weights_path(), preset["context"], (self.card or {}).get("mem_free"))
         runtime = self.runtime_path() or (self.prefix_path() / "engine" / "q27")
@@ -265,6 +268,12 @@ class Q27Launcher:
         if self.config.weights in qwen4.PROFILES:
             if self.gpu_index is not None:
                 env["CUDA_VISIBLE_DEVICES"] = str(self.gpu_index)
+            if self.config.weights == basalt.KEY:
+                lib = qwen4.executable(self.prefix_path()).parent.resolve()
+                path = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+                env[path] = os.pathsep.join(filter(None, (str(lib), env.get(path))))
+                env["QWEN_STATION_BASALT_API_KEY"] = self.config.api_key
+                return env
             if self.config.api_key:
                 env["LLAMA_API_KEY"] = self.config.api_key
             else:
@@ -333,9 +342,9 @@ class Q27Launcher:
     def file_checks(self, preset: dict | None = None) -> list[dict]:
         missing: list[str] = []
         if self.config.weights in qwen4.PROFILES:
-            ready = qwen4.executable(self.prefix_path()).is_file() and qwen4.weights_ready(self.weights_path(), self.config.weights)
+            ready = qwen4.runtime_ready(self.prefix_path(), self.config.weights) and qwen4.weights_ready(self.weights_path(), self.config.weights)
             return [{"id": "files", "label": "Installation", "ok": ready, "blocking": True,
-                     "detail": str(self.weights_path()) if ready else "Run setup to install Qwen4 and llama.cpp."}]
+                     "detail": str(self.weights_path()) if ready else f"Run setup to prepare {self.config.engine_label} and its model."}]
         if self.runtime_path() is None:
             missing.append("The q27 engine runtime is not set up")
         weights = self.weights_path()
@@ -480,7 +489,7 @@ class Supervisor:
 
     # ---- preflight ---------------------------------------------------------------
 
-    def probe_api(self, model_id: str | None = None) -> tuple[str, dict | None]:
+    def probe_api(self, model_id: str | None = None, weights: str | None = None) -> tuple[str, dict | None]:
         """'free', 'ours' (this model already answers) or 'foreign' (something else owns the port)."""
         try:
             status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/v1/models", timeout=2.0,
@@ -495,6 +504,14 @@ class Supervisor:
             cards = [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
             main_card = next((card for card in cards if card.get("id") == (model_id or self.config.model_id)), None)
             if main_card is not None:
+                if (weights or self.config.weights) == basalt.KEY:
+                    try:
+                        code, raw = http_get(f"http://{self.config.local_host}:{self.config.api_port}/props",
+                                             timeout=2, key=self.config.api_key)
+                        if code != 200 or not isinstance(json.loads(raw).get("basalt"), dict):
+                            return "foreign", None
+                    except (OSError, ValueError, AttributeError):
+                        return "foreign", None
                 sub_card = next((card for card in cards if card.get("id") == SUBAGENT_MODEL_ID), None)
                 if sub_card is not None and sub_card.get("max_model_len") != main_card.get("max_model_len"):
                     main_card = dict(main_card, _subagent_max_model_len=sub_card.get("max_model_len"))
@@ -527,7 +544,10 @@ class Supervisor:
                 row = None
                 checks.append({"id": "vram", "label": "Free VRAM", "ok": False, "blocking": False,
                                "detail": f"Cannot read nvidia-smi: {exc}"})
-            if row and self.config.weights in qwen4.PROFILES:
+            if row and self.config.weights == basalt.KEY:
+                checks.append({"id": "vram", "label": "GPU", "blocking": True, "ok": "5090" in row["name"],
+                               "detail": f"{row['name']}, {_gib(row.get('mem_free') or 0)} GiB free. Basalt fits the expert cache and KV pool."})
+            elif row and self.config.weights in qwen4.PROFILES:
                 free = row.get("mem_free")
                 cpu_layers, required = qwen4.expert_placement(self.config, free)
                 checks.append({"id": "vram", "label": "Free VRAM", "blocking": False,
@@ -864,7 +884,7 @@ class Supervisor:
                         self.facts[key] = convert(match.group(1))
                     except ValueError:
                         pass
-        if any(marker in text for marker in READY_MARKERS):
+        if self.config.weights != basalt.KEY and any(marker in text for marker in READY_MARKERS):
             threading.Thread(target=self._ready_when_reachable, name="ready", daemon=True).start()
 
     def _ready_when_reachable(self, patience: float = 10.0) -> None:

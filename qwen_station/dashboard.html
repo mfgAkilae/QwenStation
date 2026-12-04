@@ -548,7 +548,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
       </div>
       <p class="models-intro">Select a model to download its weights and start its engine.</p>
       <div class="model-grid" id="extraModels"></div>
-      <p class="models-foot">All variants serve on the same API endpoint and model ID (<code>qwen38-gittensor-dflash</code>), so every connected coding agent uses the active model without reconfiguration.</p>
+      <p class="models-foot">All models use the configured API endpoint. Station shows the active model ID above.</p>
     </section>
 
     <div class="ops-col span2">
@@ -612,6 +612,13 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
             <option value="coding-agents">Coding with agent slots (shared 1,048,576 tokens)</option>
             <option value="throughput">Throughput (up to two concurrent requests)</option>
           </select>
+          <p class="err" hidden></p>
+        </div>
+        <div class="s-field" data-key="basalt_memory" hidden>
+          <label for="basaltMemory">Basalt weight placement</label>
+          <select id="basaltMemory"><option value="auto">Automatic (available RAM)</option>
+            <option value="ram">Keep embeddings and experts in RAM</option>
+            <option value="ssd">Read embeddings from SSD</option></select>
           <p class="err" hidden></p>
         </div>
         <div class="s-row" data-key="main_first">
@@ -1166,29 +1173,23 @@ function renderNotice(s) {
   const setup = s.setup || {};
   if (setup.state === "checking") html = `<h2>Checking installation</h2><p>Verifying the engine and model weights.</p>`;
   else if (setup.state === "needed") {
-    const update = setup.reason === "update", models = setup.reason === "models", linux = setup.platform === "linux";
+    const update = setup.reason === "update", models = setup.reason === "models";
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
-    const title = models ? "Download selected weights" : update ? "Prepare selected engine" : "Set up Qwen Station q27";
-    const q4 = Boolean(s.model.quant);
-    const intro = q4 ? `Setup prepares llama.cpp and the Qwen4 ${esc(s.model.quant)} weights, MTP head and vision projector.` : models
-      ? "The selected weight or drafter profile is not downloaded yet."
-      : update
-      ? "This version ships a newer q27 engine. Existing weights stay untouched."
-      : linux
-      ? "Native Linux runtime (no Docker, no root). Setup prepares the model and DSpine drafter and reuses local weights automatically."
-      : "Native Windows runtime (no WSL, no Docker). Setup unpacks q27, prepares the model and DSpine drafter, and reuses local weights automatically.";
-    html = `<h2>${title}</h2><p>${intro}</p>
-      <ul class="facts"><li><b>Download:</b> up to ${q4 ? Math.ceil(((s.models || []).find(m => m.id === s.model.weights).bytes / 1e9) + 1) : "22"} GB (existing weights are reused)</li>
-        <li><b>Disk space:</b> ${q4 ? "Allow space for the selected weights on your SSD and 2 GiB for setup." : `at least ${setup.min_free_gb} GB free`}</li></ul>
-      <ul>${needs}</ul>
-      <div class="field"><label for="setupLocation">Install folder</label>
-        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}>
-        <small>Separate from Qwen Station 2.x (vLLM).</small></div>
-      <p class="setup-error" id="setupStartError" role="alert" style="margin:10px 0 0" hidden></p>
-      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${models ? "Download" : update ? "Update" : "Set up"}</button>
-        ${blocked ? `<button class="btn" data-act="setup-check">Check again</button>` : ""}</div>`;
+    const options = (s.models || []).filter(m => m.category === "standard");
+    const selection = options.map(m => modelButton(m, s, blocked)).join("");
+    html = `<h2>Choose a model to start</h2>
+      <p>Station includes the runtimes and downloads the selected weights once. Models already on this drive are reused.</p>
+      <div class="std-bar" aria-label="Start a model">${selection}</div>
+      <details id="setupOptions"><summary>Setup options</summary>
+        ${blocked ? "" : `<ul>${needs}</ul>`}
+        <div class="field"><label for="setupLocation">Install folder</label>
+        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}></div>
+        <button class="btn" data-act="setup"${blocked ? " disabled" : ""}>Set up</button>
+      </details>
+      <p class="setup-error" id="setupStartError" role="alert" hidden></p>
+      ${blocked ? `<ul>${needs}</ul><button class="btn" data-act="setup-check">Check again</button>` : ""}`;
   } else if (s.state === "preflight") html = `<h2>Checking requirements</h2><p>Installation, port and free VRAM.</p>`;
   else if (s.state === "stopping") html = `<h2>Stopping model</h2><p>Shutting down server and freeing VRAM.</p>`;
   else if (s.state === "blocked" && error) {
@@ -1474,6 +1475,14 @@ const AGENT_HOW = {
 };
 const AGENT_STATE = { ok: "Configured", outdated: "Updates on start", missing: "Not installed", error: "Failed" };
 
+function modelButton(m, s, busy) {
+  const loaded = m.active && s.state === "ready";
+  const loading = m.switching || (m.active && ["starting", "preflight", "stopping"].includes(s.state));
+  const tag = loaded ? " · loaded" : m.downloading ? " · downloading…" : loading ? " · loading…"
+    : m.installed ? "" : ` · ${nf1.format(m.bytes / 1e9)} GB`;
+  return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${busy || loaded || loading || m.downloading ? "disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">${esc(m.label)}${esc(tag)}</button>`;
+}
+
 function renderModels(s) {
   const models = s.models || [];
   const section = $("modelsSection");
@@ -1482,7 +1491,7 @@ function renderModels(s) {
   const ready = s.state === "ready";
   const loading = ["starting", "preflight", "stopping"].includes(s.state);
   const busyDownload = !!(s.setup && s.setup.state === "running");
-  const busySwitch = models.some((m) => m.switching);
+  const busySwitch = ["preflight", "stopping"].includes(s.state) || models.some((m) => m.switching);
   const active = models.find((m) => m.active);
   $("activeModelChip").textContent = active ? `Active: ${active.label}` : "";
 
@@ -1496,14 +1505,8 @@ function renderModels(s) {
   extraBox.dataset.sig = sig;
 
   const std = models.filter((m) => m.category === "standard");
-  $("stdModels").innerHTML = `<span>Standard:</span>` + std.map((m) => {
-    const isLoaded = m.active && ready;
-    const isBusy = m.downloading || m.switching || (m.active && loading);
-    const disabled = isLoaded || isBusy || busyDownload || busySwitch;
-    const tag = isLoaded ? " · loaded" : m.downloading ? " · downloading…" : m.active && loading ? " · loading…"
-      : m.installed ? "" : ` · ${nf1.format(m.bytes / 1e9)} GB`;
-    return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${disabled ? "disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">${esc(m.label)}${esc(tag)}</button>`;
-  }).join("");
+  $("stdModels").hidden = s.setup?.state === "needed";
+  $("stdModels").innerHTML = std.map(m => modelButton(m, s, busySwitch || busyDownload)).join("");
 
   const toneClass = { warn: "warn", accent: "main", sub: "sub", good: "decode" };
   const extras = models.filter((m) => m.category === "extra");
@@ -1776,6 +1779,8 @@ async function startSetup() {
 }
 $("hero").addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.id === "setupLocation") startSetup(); });
 $("hero").addEventListener("click", async (event) => {
+  const choice = event.target.closest("[data-switch-model]");
+  if (choice) { await switchModel(choice); return; }
   const button = event.target.closest("[data-act]");
   if (button && button.dataset.act === "open-log") {
     $("logSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1849,6 +1854,9 @@ $("modelsSection").addEventListener("click", async (event) => {
     return;
   }
   const btn = event.target.closest("[data-switch-model]");
+  await switchModel(btn);
+});
+async function switchModel(btn) {
   if (!btn || btn.disabled) return;
   const id = btn.dataset.switchModel;
   const s = store.state;
@@ -1858,8 +1866,11 @@ $("modelsSection").addEventListener("click", async (event) => {
     if (!confirm(`A request is running. Stop the current model and switch to ${target.label}?`)) return;
   }
   btn.disabled = true;
-  if (!await act("/api/model/switch", { weights: id })) btn.disabled = false;
-});
+  const body = { weights: id };
+  const folder = $("setupLocation");
+  if (folder && !folder.disabled && folder.value !== s.setup.location) body.location = folder.value;
+  if (!await act("/api/model/switch", body)) btn.disabled = false;
+}
 
 /* ---------- simplified settings ---------- */
 const sheet = $("settings");
@@ -1896,9 +1907,12 @@ function applyProfile(name) {
   const p = PROFILES[name];
   if (!p) return;
   const current = settingsData.weights_options?.find((o) => o.id === $("weights").value);
-  if (name === "multi" && current?.quant) {
-    $("qwen4Profile").value = "coding-agents";
-    $("slots").value = String(current.modes["coding-agents"].slots);
+  if (current?.quant) {
+    const basalt = current.id === "qwen4-basalt";
+    const mode = { fast: "throughput", quality: "coding", multi: "coding-agents" }[name];
+    if (!basalt) $("qwen4Profile").value = mode;
+    $("slots").value = String(name === "multi" ? current.modes[mode].slots : 1);
+    if (name !== "multi") $("spec").value = name === "fast" ? "dspine" : "none";
     edited();
     return;
   }
@@ -1942,13 +1956,26 @@ function updateSettings() {
   const slotsNote = $("slotsNote");
   slotsNote.dataset.original ??= slotsNote.textContent;
   const tuning = wtOpt?.modes?.[$("qwen4Profile").value];
-  const coding = q4 && $("qwen4Profile").value !== "throughput";
+  const basalt = wtOpt?.id === "qwen4-basalt";
+  const coding = q4 && !basalt && $("qwen4Profile").value !== "throughput";
+  for (const [id, label, detail] of [
+    ["presetFast", basalt ? "Speculative decode" : "Throughput", basalt ? "MTP · 1 slot" : "Shorter context · MTP"],
+    ["presetQuality", basalt ? "Standard decode" : "Long context", "1,048,576 tokens · 1 slot"]
+  ]) {
+    const button = $(id);
+    for (const [tag, value] of [["b", label], ["span", detail]]) {
+      const field = button.querySelector(tag);
+      field.dataset.original ??= field.textContent;
+      field.textContent = q4 ? value : field.dataset.original;
+    }
+  }
   $("multiSummary").textContent = q4 ? "4 agent slots · shared coding context" : "2 slots · Main first · Subagent model";
   $("slots").max = tuning?.slots || settingsData.limits.slots[1];
-  $("qwen4Profile").closest(".s-field").hidden = !q4;
+  $("qwen4Profile").closest(".s-field").hidden = !q4 || basalt;
+  $("basaltMemory").closest(".s-field").hidden = !basalt;
   $("slots").closest(".s-field").hidden = tuning?.slots === 1;
   $("spec").closest(".s-field").hidden = coding;
-  slotsNote.textContent = tuning
+  slotsNote.textContent = basalt ? "Up to 1,048,576 tokens per agent in the elastic KV pool" : tuning
     ? (tuning.shared
       ? nf0.format(tuning.context) + " shared tokens · each agent can use the available pool"
       : (coding ? "One coding request" : "Up to two concurrent requests") + " · "
@@ -1995,7 +2022,11 @@ function updateSettings() {
     const match = $("weights").value === p.weights && $("spec").value === p.spec
       && $("kvCache").value === p.kv_cache && $("mainFirst").checked === p.main_first
       && slotsMatch && prec === p.precision;
-    btn.setAttribute("aria-pressed", String(q4 && btn.dataset.profile === "multi" ? tuning?.shared && several : match));
+    const profile = btn.dataset.profile;
+    const q4Match = profile === "multi" ? tuning?.shared && several :
+      basalt ? !several && (profile === "fast") === ($("spec").value !== "none") :
+      $("qwen4Profile").value === (profile === "fast" ? "throughput" : "coding") && !several;
+    btn.setAttribute("aria-pressed", String(q4 ? q4Match : match));
   }
 
   // Live 1-line summary in Advanced drawer header
@@ -2066,6 +2097,7 @@ function fillSettings(data) {
   }
   wtSel.value = v.weights;
   $("qwen4Profile").value = v.qwen4_profile;
+  $("basaltMemory").value = v.basalt_memory || "auto";
   $("spec").value = v.spec;
   $("slots").value = v.slots;
   $("mainFirst").checked = !!v.main_first;
@@ -2119,7 +2151,7 @@ async function saveSettings() {
   const numbers = { api_port: whole("apiPort"), station_port: whole("stationPort"), slots: whole("slots") };
   for (const [key, value] of Object.entries(numbers)) if (value === null) { settingsError(key, "Enter a whole number."); return; }
   const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
-    weights: $("weights").value, qwen4_profile: $("qwen4Profile").value, spec: $("spec").value, kv_cache: $("kvCache").value,
+    weights: $("weights").value, qwen4_profile: $("qwen4Profile").value, basalt_memory: $("basaltMemory").value, spec: $("spec").value, kv_cache: $("kvCache").value,
     main_first: $("mainFirst").checked, subagent_context: Number($("subagentContext").value) || 0,
     fit_context: $("fitContext").checked, vision: $("vision").checked,
     autostart: $("autostart").checked, check_updates: $("checkUpdates").checked,

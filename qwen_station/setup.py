@@ -24,7 +24,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import gpu, installer, q27_engine, qwen4
+from . import basalt, gpu, installer, q27_engine, qwen4
 from .config import Config, native_prefix, resource_path, save_settings
 from .q27_engine import (
     ENGINE_VERSION,
@@ -224,9 +224,9 @@ class Q27Setup:
             return None
         return info if isinstance(info, dict) else None
 
-    def installed_weights(self) -> set[str]:
+    def installed_weights(self, prefix: Path | None = None) -> set[str]:
         """Set of WEIGHT_PROFILES keys whose checkpoints are completely downloaded on disk."""
-        models = self._models_root()
+        models = self._models_root(prefix)
         if not models.is_dir():
             return set()
         found: set[str] = set()
@@ -247,7 +247,7 @@ class Q27Setup:
         if weights_key in qwen4.PROFILES:
             if qwen4.weights_ready(models / profile["dir"], weights_key):
                 return ""
-        elif weights_key in self.installed_weights():
+        elif weights_key in self.installed_weights(prefix):
             return ""
         if q27_engine.find_existing_checkpoint(weights_key) is not None:
             return ""
@@ -291,7 +291,7 @@ class Q27Setup:
             return self.state
         prefix = self._prefix()
         info = self.installed()
-        engine_ok = qwen4.executable(prefix).is_file() if self.config.weights in qwen4.PROFILES else (
+        engine_ok = qwen4.runtime_ready(prefix, self.config.weights) if self.config.weights in qwen4.PROFILES else (
             bool(info)
             and info.get("q27_engine", info.get("engine")) == bundled_engine_version()
             and q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root()) is not None
@@ -401,8 +401,9 @@ class Q27Setup:
         threading.Thread(target=self._run, args=(location,), name="setup", daemon=True).start()
         return ""
 
-    def resolve_location(self, location: str) -> tuple[str, str]:
+    def resolve_location(self, location: str, weights: str | None = None) -> tuple[str, str]:
         """(folder to use, error message). An existing installation stays where it is."""
+        minimum = 2 if (weights or self.config.weights) in qwen4.PROFILES else MIN_FREE_GB
         already = self.installed() is not None
         if already and self.config.prefix:
             return self.config.prefix, ""
@@ -417,9 +418,9 @@ class Q27Setup:
                 free_gb = shutil.disk_usage(path.anchor).free / 2 ** 30
             except OSError:
                 return location, f"The drive {path.anchor} is not reachable."
-            if free_gb < self.min_free_gb:
+            if free_gb < minimum:
                 return location, (f"Only {free_gb:.0f} GB free on {path.anchor}. The setup needs about "
-                                  f"{self.min_free_gb} GB. Choose another drive.")
+                                  f"{minimum} GB. Choose another drive.")
             return str(path), ""
 
         location = os.path.expanduser(location)
@@ -433,9 +434,9 @@ class Q27Setup:
             free_gb = shutil.disk_usage(existing).free / 2 ** 30
         except OSError:
             return location, f"{existing} is not reachable."
-        if free_gb < self.min_free_gb:
+        if free_gb < minimum:
             return location, (f"Only {free_gb:.0f} GB free in {existing}. The setup needs about "
-                              f"{self.min_free_gb} GB. Choose another folder.")
+                              f"{minimum} GB. Choose another folder.")
         return str(path), ""
 
     def cancel(self) -> None:
@@ -472,6 +473,9 @@ class Q27Setup:
         if self.config.weights in qwen4.PROFILES:
             qwen4.install_runtime(prefix, lambda n, total: self._set_progress("engine", n, total),
                                   self._is_cancelled, self.log.add)
+            if self.config.weights == basalt.KEY:
+                self.log.add("Preparing bundled Basalt runtime")
+                basalt.install(prefix, qwen4.bundles(), self._is_cancelled)
             self._mark("engine", "done")
             return
         engine_dir = prefix / "engine"
@@ -619,12 +623,14 @@ class Q27Setup:
         self._mark("verify", "active")
         runtime = (qwen4.executable(prefix) if config.weights in qwen4.PROFILES else
                    q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root()))
+        if config.weights == basalt.KEY:
+            runtime = basalt.binary(basalt.runtime(prefix))
         if runtime is None or not runtime.exists():
             return self._fail("verify", "Engine runtime files are missing after extraction.")
         if not self._models_ready(prefix):
             return self._fail("verify", "Model or drafter weights are incomplete after download.")
         installed_info = {
-            "engine": qwen4.ENGINE if config.weights in qwen4.PROFILES else bundled_engine_version(),
+            "engine": config.engine_label if config.weights in qwen4.PROFILES else bundled_engine_version(),
             "q27_version": None if config.weights in qwen4.PROFILES else Q27_VERSION,
             "platform": self.platform,
             "weights": config.weights,

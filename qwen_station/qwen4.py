@@ -6,12 +6,15 @@ import hashlib
 import math
 import os
 import shutil
+import sys
 import tarfile
 import tempfile
 import urllib.request
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from . import basalt
 
 KEY = "qwen4"
 MODEL_ID = "qwen4-35b-a3b"
@@ -105,7 +108,7 @@ def _profile(quant: str, suffix: str, head: str | None, *, coding_layers: int, e
     }
 
 
-PROFILES = {
+GGUF_PROFILES = {
     KEY: _profile("Q4_K_M", "", MTP, coding_layers=18, coding_ubatch=2048, expert_layer_mib=432,
                   throughput=Tuning(131072, 2, 0, 26624, threads=0, draft_tokens=2, cpu_vision=False)),
     "qwen4-q6": _profile("Q6_K", "-q6-k", Q8_MTP, coding_layers=24, coding_ubatch=2048, expert_layer_mib=630,
@@ -115,6 +118,20 @@ PROFILES = {
     "qwen4-nvfp4": _profile("NVFP4", "-nvfp4", None, source=NVFP4, coding_layers=17, ram_layers=14, expert_layer_mib=432,
                             coding_ubatch=2048, throughput=Tuning(131072, 2, 0, 26624, threads=0,
                                                                draft_tokens=2, cpu_vision=True)),
+}
+BASALT_TUNING = Tuning(NATIVE_CONTEXT, 4, 0, 0, 0, 8, False, shared_pool=True)
+PROFILES = {
+    **GGUF_PROFILES,
+    basalt.KEY: {
+        "label": f"{TITLE} (Basalt NVFP4)", "short": "Qwen4 Basalt NVFP4", "category": "standard",
+        "quant": "NVFP4", "model_id": MODEL_ID + "-nvfp4", "repo": "kaushikvira/Qwen4-35B-A3B-nvfp4-basalt",
+        "rev": "82f9c4ad6810cf1fea32dc97f7853e3412e8e187", "dir": "Qwen4-35B-A3B-NVFP4-Basalt",
+        "files": {basalt.PACK: basalt.PACK_SIZE}, "bytes": basalt.PACK_SIZE, "vram_gib": 32,
+        "modes": dict.fromkeys(MODES, BASALT_TUNING),
+        "summary": "Bundled Basalt runtime with speculative decoding and NVFP4 KV.",
+        "tradeoff": "Up to four agent slots with an elastic KV pool. Exact code retrieval can vary at full context.",
+        "note": "Station downloads the 45.4 GB model once and selects RAM or SSD placement.",
+    },
 }
 QUANT_BY_ID = {profile["model_id"]: profile["quant"] for profile in PROFILES.values()}
 ASSETS = {
@@ -153,7 +170,10 @@ def expert_placement(config, free_mib: int | None) -> tuple[int, int]:
     available = tuning.min_free_mib if free_mib is None else free_mib
     extra = math.ceil(max(0, tuning.min_free_mib - available) / layer_mib)
     minimum = tuning.min_free_mib - (EXPERT_LAYERS - tuning.cpu_layers) * layer_mib
-    return min(EXPERT_LAYERS, tuning.cpu_layers + extra), minimum
+    layers = min(EXPERT_LAYERS, tuning.cpu_layers + extra)
+    # With all experts on the host the smaller prefill microbatch fits alongside
+    # the 7.03 GiB NVFP4 KV buffers and dense weights even on a busy desktop.
+    return layers, 10752 if layers == EXPERT_LAYERS else minimum
 
 
 def command(config, folder: Path, context: int, free_mib: int | None = None) -> list[str]:
@@ -176,10 +196,11 @@ def command(config, folder: Path, context: int, free_mib: int | None = None) -> 
         args += ["--load-mode", "none" if ram else "mmap", "-ot", "per_layer_token_embd=CPU"]
     if ram:
         args += ["--cache-ram", "24576"]
-    if tuning.ubatch:
-        args += ["--no-context-shift", "--ubatch-size", str(tuning.ubatch), "--ctx-checkpoints", "8",
-                 "--timeout", str(CODING_TIMEOUT_SECONDS)]
     cpu_layers, _ = expert_placement(config, free_mib)
+    if tuning.ubatch:
+        ubatch = min(tuning.ubatch, 128) if cpu_layers == EXPERT_LAYERS else tuning.ubatch
+        args += ["--no-context-shift", "--ubatch-size", str(ubatch), "--ctx-checkpoints", "8",
+                 "--timeout", str(CODING_TIMEOUT_SECONDS)]
     if cpu_layers:
         args += ["--n-cpu-moe", str(cpu_layers)]
     if tuning.threads:
@@ -198,6 +219,18 @@ def command(config, folder: Path, context: int, free_mib: int | None = None) -> 
     return args
 
 
+def bundles() -> Path:
+    from .config import resource_path
+    bundled = resource_path("bundles")
+    if bundled.is_dir() or getattr(sys, "frozen", False):
+        return bundled
+    return Path(__file__).resolve().parents[1] / ".build" / "bundles" / ("windows" if os.name == "nt" else "linux")
+
+
+def runtime_ready(prefix, key):
+    return executable(prefix).is_file() and (key != basalt.KEY or basalt.ready(prefix))
+
+
 def install_runtime(prefix: Path, progress, cancelled, log) -> None:
     server = executable(prefix)
     if server.is_file():
@@ -208,6 +241,13 @@ def install_runtime(prefix: Path, progress, cancelled, log) -> None:
         stage = work / "runtime"
         stage.mkdir()
         for name, expected in ASSETS["windows" if os.name == "nt" else "linux"].items():
+            packaged = bundles() / name
+            if packaged.is_file():
+                log(f"Unpacking bundled {name}")
+                unpack(packaged, stage)
+                continue
+            if getattr(sys, "frozen", False) or (bundles() / "basalt.zip").is_file():
+                raise RuntimeError(f"Missing packaged runtime {name}. Reinstall Qwen Station.")
             log(f"Downloading {name}")
             archive = work / name
             release = (f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}"

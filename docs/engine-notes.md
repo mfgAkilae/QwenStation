@@ -58,7 +58,7 @@ Q6_K retrieved all three revision IDs but copied the wrong constants when asked 
 
 NVFP4 was also tested on the same 1,015,512-token snapshot as Q6 (seed 57). It retrieved 3/3 revision IDs. Its name-only function follow-up did not match the original syntax tree (2.88 s). Both variants returned the same preceding function body.
 
-With at least 28 GiB of free VRAM before launch, CPU expert tensors occupy 8.17 GiB for Q4, 14.77 GiB for Q6, 24.70 GiB for Q8 and 7.17 GiB for NVFP4. These figures come from the tensors in the selected GGUF layers. The embedding table, projector and runtime buffers use additional memory. Under VRAM pressure Station assigns more expert layers to the CPU. The measured NVFP4 run used 18 CPU expert layers. Its baseline with at least 28 GiB free is 17.
+With at least 28 GiB of free VRAM before launch, CPU expert tensors occupy 8.17 GiB for Q4, 14.77 GiB for Q6, 24.70 GiB for Q8 and 7.17 GiB for NVFP4. These figures come from the tensors in the selected GGUF layers. The embedding table, projector and runtime buffers use additional memory. Under VRAM pressure Station assigns more expert layers to the CPU. When all 40 expert layers move to the host it also reduces the prefill microbatch to 128, keeping the native context. Q4_K_M, Q6_K, Q8_0 and NVFP4 each returned the correct short arithmetic answer with that placement and the 1,048,576-token window configured. The full-depth retrieval results in the table used the larger microbatch. The measured NVFP4 run used 18 CPU expert layers. Its baseline with at least 28 GiB free is 17.
 
 The full attention cache uses 5,760 MiB (2,880 MiB each for keys and values). The indexer stores keys only and uses another 1,440 MiB. The same allocation with Q8_0 keys and Q4_0 values used 11,040 MiB.
 
@@ -99,7 +99,9 @@ On the same single RTX 5090 and seed 89, the native 1,048,576-token window held 
 
 ### Basalt on one RTX 5090
 
-Station can monitor a separately launched [Basalt runtime](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694). Start Basalt on the Station API port with the alias `qwen4-35b-a3b-nvfp4`, select the NVFP4 model in Station, then press Start. Station reports the external engine and version, its KV dtype, context, slot occupancy, token counters, draft acceptance, and live rates. Stop the model in the terminal that launched Basalt.
+Strata accelerates Qwen3.8-Flash-Next by keeping frequently routed MoE experts in a GPU cache and serving other experts from host memory. Its MTP draft layer proposes several tokens for the target to verify together. Its growing KV pool can borrow space from the expert cache as a conversation gets longer. All three techniques apply to Qwen4 through the bundled Basalt runtime. The MTP on/off comparison below measures the effect on this model and hardware. [Strata engine details](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)
+
+Station ships [Basalt 0.6.2](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) and manages its lifecycle when you choose the Basalt model. The dashboard reports runtime, KV dtype, context, slot occupancy, token counters, draft acceptance and live rates. If you already run a compatible external Basalt server on the Station API port, Station can also attach to it. Its original launcher owns that external process.
 
 The Windows tests used the [calibrated Basalt pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187), SHA256 `48b940416767872aa20e604afdbbb42eab41c8ad4381d96a36045d8ebc98410a`. Its routed experts use NVFP4. The Q8_0 n-gram embedding table occupies 20.3 GiB in system RAM. Attention K and V use native NVFP4. The additional sparse-attention indexer stores pooled FP32 keys. Basalt's native NVFP4 append/gather parity and QSA top-k tests passed on GPU 0.
 
@@ -110,6 +112,8 @@ basalt serve Qwen4-35B-A3B-NVFP4.basalt --alias qwen4-35b-a3b-nvfp4 --host 127.0
 ```
 
 All rows below used the same 1,015,516 formatted input tokens, seed 89, one request, a 32,768-token output budget, and one RTX 5090. The output lengths differ by runtime and configuration. Decode rates describe the revision-ID answer.
+
+After the full-context GPU-KV/MTP run and its follow-up, `nvidia-smi` reported 31,111 MiB (30.38 GiB) used on the RTX 5090 and 0 MiB on the second card. This is a whole-card sample after the requests. Basalt's logs reported 20.3 GiB for the RAM embedding table and about 17.5 GiB for resident host experts. These figures exclude additional process and OS buffers. With 65,536 GPU-resident KV cells and the rest streamed from RAM, the corresponding post-request GPU sample was 25,234 MiB (24.64 GiB).
 
 | Runtime | Cold request | Prefill | Decode | Three exact IDs | Exact function |
 | --- | ---: | ---: | ---: | :---: | :---: |
@@ -125,12 +129,11 @@ In a separate agent workflow with the installed Station monitoring Basalt, a cli
 
 ### Basalt agent runtime for Windows and Linux
 
-The [q27.13 testing release](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.13) supplies an optional Basalt runtime for each x64 platform alongside the Station applications. The archives contain the SM120a executables built for Qwen4 from Basalt commit `4dbca9ce`, server code, licenses, and the Station agent launcher. Download the [calibrated NVFP4 pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187) once. The pack occupies 45.37 GB. Host RAM holds the 20.3 GiB embedding table while the model runs.
+The [q27.14 testing release](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.14) embeds the Basalt SM120a executables, Python, dependencies, licenses, and CUDA libraries in each Station app.
 
-1. Download the Station application and the Basalt archive for your platform. Stop any engine using the Station API port.
-2. Extract the Basalt archive for your platform. From its top-level directory, create a Python virtual environment with `python -m venv .venv`. Activate it with `.venv\Scripts\Activate.ps1` on Windows or `source .venv/bin/activate` on Linux. Install the pinned dependencies with `python -m pip install -r requirements.txt`.
-3. Run `python start-basalt-agents.py "/path/to/Qwen4-35B-A3B-NVFP4.basalt" --slots 4`. Set `--cuda-dir` to the directory containing the CUDA 13.5 runtime libraries if needed. A configured Station installation has them under `engine/llama-b12977-nvfp4kv` inside the installation prefix. For a standalone installation, extract the matching [Windows CUDA libraries](https://github.com/ggml-org/llama.cpp/releases/download/b12977/cudart-llama-bin-win-cuda-13.5-x64.zip) or [Linux CUDA libraries](https://github.com/ggml-org/llama.cpp/releases/download/b12977/cudart-llama-b12977-bin-ubuntu-cuda-13.5-x64.tar.gz) and point `--cuda-dir` at the directory containing cuBLAS and the CUDA runtime.
-4. With Basalt running, launch the Windows installer or the Linux AppImage with `--weights qwen4-nvfp4`. On an existing Station installation, select Qwen4 NVFP4 and press Start. When the matching external model is already serving, Station can attach without a local GGUF download. The dashboard identifies four slots and shows the active requests. Point every agent at `http://127.0.0.1:8000/v1` using `qwen4-35b-a3b-nvfp4`. Stop Basalt from its terminal with Ctrl+C. To use a different concurrency limit, relaunch it with `--slots 1`, `2`, `3`, or `4`.
+1. Open the Windows app or Linux AppImage. Click **Qwen4 35B A3B (Basalt NVFP4)**. Station unpacks its bundled runtime and reuses the [calibrated model pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187) in the model directory. If missing, Station downloads the 45.37 GB pack automatically, verifies SHA256 and starts the server.
+2. Connect clients to `http://127.0.0.1:8000/v1` using `qwen4-35b-a3b-nvfp4`. Start and stop the managed engine from Station.
+3. For parallel agents, choose **Settings → Quick setup → Multi-Agent** and save. You can also choose one to four slots explicitly. **Basalt weight placement** defaults to Auto. At 48 GiB or more of available system RAM the launcher selects RAM for the 20.3 GiB embedding table and requests resident experts. With less available RAM it streams the table from SSD. The active attention KV pool stays on the GPU. Manual RAM and SSD settings override the automatic choice. Station also reads physical free VRAM before launch. On a busy GPU it caps the expert cache, leaving 6 GiB for the other model allocations, startup KV pages and working buffers. With partial residency Station uses Basalt's fixed expert execution path. In a Windows test the default hybrid path returned repeated exclamation marks despite a successful load. Basalt can lend expert-cache space to an expanding KV pool.
 
 **Context and scheduling.** In native Coding with agent slots, llama.cpp shares one unified 1,048,576-token NVFP4 KV pool across the configured slots. In Basalt each request has a 1,048,576-token limit and the runtime adjusts the aggregate KV ceiling to available memory. All four slots accept the same model ID with equal scheduling priority. Long prefills can delay active decodes. Four busy slots queue the next request. The main session and its workers share model weights.
 
@@ -140,7 +143,7 @@ The packaged native engine also returned all five request IDs with four slots ac
 
 From the Station checkout, run `python tools/check_agent_slots.py` against the default local model API. The check sends five independent conversations, measures concurrent activity through `/slots`, and verifies each response contains its own ID. Pass `--slots` if you selected two or three slots.
 
-### Building the optional Basalt runtime
+### Rebuilding the Basalt binaries for packaging
 
 Use the [pinned Basalt source](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) and its build prerequisites with CUDA 13.5. Configure CMake with `-DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120a-real -DBASALT_MODELS=qwen4exp`, then build targets `basalt basalt-bench basalt-probe basalt-vision`. Run the following in the Station checkout, replacing the platform with `windows-x64` for the Windows build.
 

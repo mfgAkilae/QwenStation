@@ -57,6 +57,23 @@ test("rejected quit keeps the dashboard usable", async t => {
   await page.locator("dialog[open]").waitFor();
 });
 
+test("first launch selects the bundled Basalt model with one click", async t => {
+  const page = await dashboard(t);
+  await page.route("**/api/state?**", async route => {
+    const data = await (await route.fetch()).json();
+    data.setup = {...data.setup, state:"needed", reason:"install", location:"/models", checks:[]};
+    await route.fulfill({json:data});
+  });
+  const requests = [];
+  await page.route("**/api/model/switch", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.evaluate(() => poll());
+  await page.locator('#notice [data-switch-model="qwen4-basalt"]').click();
+  assert.deepEqual(requests, [{weights:"qwen4-basalt"}]);
+});
+
 test("a failed fresh Linux setup can change its location", async t => {
   const page = await dashboard(t);
   let setupState = "failed";
@@ -73,6 +90,7 @@ test("a failed fresh Linux setup can change its location", async t => {
   await page.evaluate(() => poll());
   assert.equal(await page.locator("#elapsed").textContent(), "00:20");
   await page.getByRole("button",{name:"Change folder"}).click();
+  await page.locator("#setupOptions summary").click();
   const location = page.locator("#setupLocation");
   await location.fill("/new/engine");
   let submitted;
@@ -181,6 +199,26 @@ test("quick setup profiles and collapsed advanced drawer work cleanly", async t 
   await page.locator("dialog").waitFor({state:"hidden"});
 });
 
+test("Basalt quick setup preserves the chosen model and placement", async t => {
+  const page = await dashboard(t);
+  await page.locator("#openSettings").click();
+  await page.locator("#advancedSection summary").click();
+  await page.locator("#weights").selectOption("qwen4-basalt");
+  assert.equal(await page.locator("#basaltMemory").inputValue(), "auto");
+  await page.locator("#basaltMemory").selectOption("ssd");
+  await page.locator("#presetFast").click();
+  assert.equal(await page.locator("#slots").inputValue(), "1");
+  assert.notEqual(await page.locator("#spec").inputValue(), "none");
+  await page.locator("#presetQuality").click();
+  assert.equal(await page.locator("#spec").inputValue(), "none");
+  await page.locator("#presetMulti").click();
+  assert.equal(await page.locator("#slots").inputValue(), "4");
+  assert.match(await page.locator("#slotsNote").innerText(), /1,048,576.*elastic/);
+  assert.equal(await page.locator("#weights").inputValue(), "qwen4-basalt");
+  assert.equal(await page.locator("#basaltMemory").inputValue(), "ssd");
+  await page.locator("#settingsCancel").click();
+});
+
 test("specialized models area lists all 4 verified variants and switches cleanly in mock mode", async t => {
   const page = await dashboard(t);
   await page.locator("#modelsSection").waitFor({state:"visible"});
@@ -191,12 +229,15 @@ test("specialized models area lists all 4 verified variants and switches cleanly
   // Opening Settings while a specialized model is active must populate #weights and allow saving cleanly.
   await page.locator("#openSettings").click();
   await page.locator("#settings[open]").waitFor();
-  assert.equal(await page.locator("#weights option").count(), 10);
+  assert.equal(await page.locator("#weights option").count(), 11);
   assert.equal(await page.locator("#weights").inputValue(), "whitehat");
   await page.locator("#settingsSave").click();
   await page.locator("dialog").waitFor({state:"hidden"});
+  const generation = await page.evaluate(() => store.state.generation);
   await page.locator('#stdModels [data-switch-model="gittensor"]').click();
   await page.locator("#activeModelChip").filter({hasText:/Gittensor NVFP4/}).waitFor({timeout:15000});
+  await page.waitForFunction(previous => store.state.generation > previous && store.state.state === "ready",
+                             generation, {timeout: 60000});
 });
 
 test("Qwen4 can be selected and switched back from the model catalog", async t => {

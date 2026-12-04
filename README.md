@@ -8,6 +8,10 @@ what the model is doing. For Windows and for Linux.
 **[Download the latest release](https://github.com/mfgAkilae/QwenStation/releases/latest)** and start the
 file. Steps for [Windows](#install-on-windows) and for [Linux](#install-on-linux).
 
+**Qwen4 35B A3B** is available in the native Windows and Linux preview for RTX 5090. Install the preview
+alongside the vLLM edition, then open **Models** and select **Q4_K_M**, **Q6_K**, **Q8_0** or **NVFP4**. All four default to a 1,048,576-token context for one coding request and use NVFP4 for both keys and values on the GPU.
+[Download the Qwen4 preview](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.10)
+
 ![The dashboard while the model answers a request](docs/dashboard.png)
 
 ## Features

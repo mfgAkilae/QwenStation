@@ -1,4 +1,4 @@
-"""Prepare the verified Qwen4 runtimes and Basalt Python dependencies at build time."""
+"""Prepare desktop Qwen4 runtimes or a standalone Basalt release archive."""
 import argparse
 import hashlib
 import json
@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from qwen_station import qwen4
+from qwen_station import basalt, qwen4
 
 BASALT_RELEASE = "https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.13"
 BASALT_HASHES = {"windows": "2f9583c4425b96caf7f8220aefca25f4e4e10634b264654c88c94a49bbb8fdf3",
@@ -81,9 +81,7 @@ def install_wheel(requirement, vendor, platform, minor):
     raise RuntimeError(f"No supported CPython 3.{minor} wheel for {requirement} on {platform}")
 
 
-def bundle(platform):
-    windows = platform == "windows"
-    output = ROOT / ".build" / "bundles" / platform
+def bundle(platform, output):
     output.mkdir(parents=True, exist_ok=True)
     for name, digest in qwen4.ASSETS[platform].items():
         release = (f"https://github.com/ggml-org/llama.cpp/releases/download/{qwen4.BUILD}"
@@ -91,6 +89,10 @@ def bundle(platform):
         src = asset(f"{release}/{name}", digest)
         shutil.copyfile(src, output / name)
 
+
+def build_basalt(platform, output):
+    windows = platform == "windows"
+    output.mkdir(parents=True, exist_ok=True)
     tag = "basalt-v0.6.2-4dbca9ce-" + platform + "-x64"
     archive = asset(f"{BASALT_RELEASE}/{tag}" + (".zip" if windows else ".tar.gz"), BASALT_HASHES[platform])
     with tempfile.TemporaryDirectory() as temp:
@@ -125,11 +127,18 @@ def bundle(platform):
             for path in sorted(runtime.rglob("*")):
                 if path.is_file():
                     packed.write(path, path.relative_to(runtime))
-        shutil.copyfile(part, output / "basalt.zip")
-    return output
+        dest = output / f"{basalt.BUILD}-{platform}-x64.zip"
+        shutil.copyfile(part, dest)
+        print(dest)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=BASALT_HASHES)
-    bundle(parser.parse_args().platform)
+    parser.add_argument("--basalt", action="store_true", help="Build the standalone Basalt release archive")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.basalt:
+        build_basalt(args.platform, args.output or ROOT / "dist")
+    else:
+        bundle(args.platform, args.output or ROOT / ".build" / "bundles" / args.platform)

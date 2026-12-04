@@ -194,8 +194,8 @@ def fill(appdir: Path, work: Path) -> None:
         for path in (appdir / "python").glob(pattern):
             shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
     install_q27_into(appdir, work)
-    subprocess.run([sys.executable, str(ROOT / "packaging/bundle-runtimes.py"), "linux"], check=True)
-    shutil.copytree(ROOT / ".build/bundles/linux", appdir / "station/qwen_station/bundles")
+    subprocess.run([sys.executable, str(ROOT / "packaging/bundle-runtimes.py"), "linux",
+                    "--output", str(appdir / "station/qwen_station/bundles")], check=True)
     for name, data, mode in app_files():
         path = appdir / name
         path.parent.mkdir(parents=True, exist_ok=True)

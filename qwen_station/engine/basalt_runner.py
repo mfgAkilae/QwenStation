@@ -1,4 +1,4 @@
-"""Start the bundled Basalt server with its own dependencies."""
+"""Start the installed Basalt server with its own dependencies."""
 import os
 from pathlib import Path
 import runpy

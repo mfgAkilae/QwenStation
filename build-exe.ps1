@@ -63,7 +63,8 @@ Copy-Item $q27Zip (Join-Path $engine 'q27-windows-x64.zip') -Force
 & $venvPython -m PyInstaller --noconfirm --clean --onefile --windowed `
     --name 'Qwen-Station-q27' --icon $icon `
     --add-data "$(Join-Path $PSScriptRoot 'qwen_station\dashboard.html');qwen_station" `
-    --add-data "$bundles;qwen_station\bundles" `
+    --add-data "$bundles\llama-*.zip;qwen_station\bundles" `
+    --add-data "$bundles\cudart-*.zip;qwen_station\bundles" `
     --add-data "$engine;qwen_station\engine" `
     --add-data "$(Join-Path $PSScriptRoot 'qwen_station\setup-qwen-lan.ps1');qwen_station" `
     --distpath (Join-Path $PSScriptRoot 'dist') `

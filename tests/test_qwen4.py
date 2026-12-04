@@ -14,7 +14,7 @@ from qwen_station.supervisor import LogBuffer, Q27Launcher, Supervisor
 
 
 class Qwen4Tests(unittest.TestCase):
-    def test_bundled_basalt_owns_its_model_and_respects_settings(self):
+    def test_basalt_owns_its_model_and_respects_settings(self):
         config = Config(prefix="station", weights="qwen4-basalt", slots=6, basalt_memory="ssd",
                         spec="none", vision=False, api_key="test-key", api_port=9999)
         launcher = Q27Launcher(config)

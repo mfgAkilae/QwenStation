@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import shutil
 import sys
 import tarfile
 import tempfile
-import urllib.request
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import basalt
+from .runtime_download import download_verified
 
 KEY = "qwen4"
 MODEL_ID = "qwen4-35b-a3b"
@@ -128,9 +127,9 @@ PROFILES = {
         "rev": "82f9c4ad6810cf1fea32dc97f7853e3412e8e187", "dir": "Qwen4-35B-A3B-NVFP4-Basalt",
         "files": {basalt.PACK: basalt.PACK_SIZE}, "bytes": basalt.PACK_SIZE, "vram_gib": 32,
         "modes": dict.fromkeys(MODES, BASALT_TUNING),
-        "summary": "Bundled Basalt runtime with speculative decoding and NVFP4 KV.",
+        "summary": "Basalt with speculative decoding and NVFP4 KV.",
         "tradeoff": "Up to four agent slots with an elastic KV pool. Exact code retrieval can vary at full context.",
-        "note": "Station downloads the 45.4 GB model once and selects RAM or SSD placement.",
+        "note": "First use downloads the Basalt runtime and the 45.4 GB model pack if missing. Station selects RAM or SSD placement.",
     },
 }
 QUANT_BY_ID = {profile["model_id"]: profile["quant"] for profile in PROFILES.values()}
@@ -232,6 +231,8 @@ def runtime_ready(prefix, key):
 
 
 def install_runtime(prefix: Path, progress, cancelled, log) -> None:
+    from .config import resource_path
+
     server = executable(prefix)
     if server.is_file():
         return
@@ -246,25 +247,14 @@ def install_runtime(prefix: Path, progress, cancelled, log) -> None:
                 log(f"Unpacking bundled {name}")
                 unpack(packaged, stage)
                 continue
-            if getattr(sys, "frozen", False) or (bundles() / "basalt.zip").is_file():
+            if getattr(sys, "frozen", False) or resource_path("bundles").is_dir():
                 raise RuntimeError(f"Missing packaged runtime {name}. Reinstall Qwen Station.")
             log(f"Downloading {name}")
             archive = work / name
             release = (f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}"
                        if name.startswith("cudart-") else ENGINE_RELEASE)
             url = f"{release}/{name}"
-            digest = hashlib.sha256()
-            with urllib.request.urlopen(url, timeout=120) as response, archive.open("wb") as out:
-                total = int(response.headers.get("Content-Length", 0))
-                while chunk := response.read(4 << 20):
-                    if cancelled():
-                        raise InterruptedError("Cancelled")
-                    digest.update(chunk)
-                    out.write(chunk)
-                    if total:
-                        progress(out.tell(), total)
-            if digest.hexdigest() != expected:
-                raise ValueError(f"SHA256 mismatch for {name}")
+            download_verified(url, archive, expected, progress, cancelled)
             unpack(archive, stage)
         if not (stage / server.name).is_file():
             raise RuntimeError(f"{server.name} missing from llama.cpp release")

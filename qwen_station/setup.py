@@ -471,11 +471,12 @@ class Q27Setup:
 
     def _prepare_engine(self, prefix: Path) -> None:
         if self.config.weights in qwen4.PROFILES:
-            qwen4.install_runtime(prefix, lambda n, total: self._set_progress("engine", n, total),
-                                  self._is_cancelled, self.log.add)
+            def progress(done, total):
+                self._set_progress("engine", done, total)
+
+            qwen4.install_runtime(prefix, progress, self._is_cancelled, self.log.add)
             if self.config.weights == basalt.KEY:
-                self.log.add("Preparing bundled Basalt runtime")
-                basalt.install(prefix, qwen4.bundles(), self._is_cancelled)
+                basalt.install(prefix, progress, self._is_cancelled, self.log.add)
             self._mark("engine", "done")
             return
         engine_dir = prefix / "engine"

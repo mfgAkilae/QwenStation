@@ -57,7 +57,7 @@ test("rejected quit keeps the dashboard usable", async t => {
   await page.locator("dialog[open]").waitFor();
 });
 
-test("first launch selects the bundled Basalt model with one click", async t => {
+test("first launch selects the Basalt model with one click", async t => {
   const page = await dashboard(t);
   await page.route("**/api/state?**", async route => {
     const data = await (await route.fetch()).json();

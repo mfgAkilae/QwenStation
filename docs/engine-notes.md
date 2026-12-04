@@ -99,9 +99,9 @@ On the same single RTX 5090 and seed 89, the native 1,048,576-token window held 
 
 ### Basalt on one RTX 5090
 
-Strata accelerates Qwen3.8-Flash-Next by keeping frequently routed MoE experts in a GPU cache and serving other experts from host memory. Its MTP draft layer proposes several tokens for the target to verify together. Its growing KV pool can borrow space from the expert cache as a conversation gets longer. All three techniques apply to Qwen4 through the bundled Basalt runtime. The MTP on/off comparison below measures the effect on this model and hardware. [Strata engine details](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)
+Strata accelerates Qwen3.8-Flash-Next by keeping frequently routed MoE experts in a GPU cache and serving other experts from host memory. Its MTP draft layer proposes several tokens for the target to verify together. Its growing KV pool can borrow space from the expert cache as a conversation gets longer. All three techniques apply to Qwen4 through the Basalt runtime. The MTP on/off comparison below measures the effect on this model and hardware. [Strata engine details](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)
 
-Station ships [Basalt 0.6.2](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) and manages its lifecycle when you choose the Basalt model. The dashboard reports runtime, KV dtype, context, slot occupancy, token counters, draft acceptance and live rates. If you already run a compatible external Basalt server on the Station API port, Station can also attach to it. Its original launcher owns that external process.
+Station installs [Basalt 0.6.2](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) on demand and manages its lifecycle when you choose the Basalt model. The dashboard reports runtime, KV dtype, context, slot occupancy, token counters, draft acceptance and live rates. If you already run a compatible external Basalt server on the Station API port, Station can also attach to it. Its original launcher owns that external process.
 
 The Windows tests used the [calibrated Basalt pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187), SHA256 `48b940416767872aa20e604afdbbb42eab41c8ad4381d96a36045d8ebc98410a`. Its routed experts use NVFP4. The Q8_0 n-gram embedding table occupies 20.3 GiB in system RAM. Attention K and V use native NVFP4. The additional sparse-attention indexer stores pooled FP32 keys. Basalt's native NVFP4 append/gather parity and QSA top-k tests passed on GPU 0.
 
@@ -129,9 +129,9 @@ In a separate agent workflow with the installed Station monitoring Basalt, a cli
 
 ### Basalt agent runtime for Windows and Linux
 
-The [q27.14 testing release](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.14) embeds the Basalt SM120a executables, Python, dependencies, licenses, and CUDA libraries in each Station app.
+The [q27.15 testing release](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.15) fetches the [Basalt runtime for the selected platform](https://github.com/mfgAkilae/QwenStation/releases/tag/runtime-basalt-0.6.2-station1) on first use. The Windows archive is 86 MB and includes its Python interpreter. The 82 MB Linux archive uses the AppImage interpreter. Both include the Basalt executables, Python dependencies and licenses. The apps provide the CUDA libraries.
 
-1. Open the Windows app or Linux AppImage. Click **Qwen4 35B A3B (Basalt NVFP4)**. Station unpacks its bundled runtime and reuses the [calibrated model pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187) in the model directory. If missing, Station downloads the 45.37 GB pack automatically, verifies SHA256 and starts the server.
+1. Open the Windows app or Linux AppImage. Click **Qwen4 35B A3B (Basalt NVFP4)**. Station reuses an installed runtime from q27.14 or downloads it and verifies its SHA256 before installation. It looks for the [calibrated model pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187) in the model directory. If missing, Station downloads the 45.37 GB pack automatically, verifies SHA256 and starts the server. Subsequent starts with the installed runtime and model work offline.
 2. Connect clients to `http://127.0.0.1:8000/v1` using `qwen4-35b-a3b-nvfp4`. Start and stop the managed engine from Station.
 3. For parallel agents, choose **Settings → Quick setup → Multi-Agent** and save. You can also choose one to four slots explicitly. **Basalt weight placement** defaults to Auto. At 48 GiB or more of available system RAM the launcher selects RAM for the 20.3 GiB embedding table and requests resident experts. With less available RAM it streams the table from SSD. The active attention KV pool stays on the GPU. Manual RAM and SSD settings override the automatic choice. Station also reads physical free VRAM before launch. On a busy GPU it caps the expert cache, leaving 6 GiB for the other model allocations, startup KV pages and working buffers. With partial residency Station uses Basalt's fixed expert execution path. In a Windows test the default hybrid path returned repeated exclamation marks despite a successful load. Basalt can lend expert-cache space to an expanding KV pool.
 
@@ -150,6 +150,8 @@ Use the [pinned Basalt source](https://github.com/jesdga95/basalt/tree/4dbca9ceb
 ```sh
 python packaging/pack-basalt-runtime.py --root /path/to/built/basalt --platform linux-x64 --tag v0.6.2-4dbca9ce --out dist
 ```
+
+To assemble the downloadable runtime with its Python dependencies, run `python packaging/bundle-runtimes.py linux --basalt` or use `windows --basalt` after preparing the Windows q27 archive. Publish a new runtime build under its own tag and pin its archive digests in Station.
 
 ### Throughput profile
 

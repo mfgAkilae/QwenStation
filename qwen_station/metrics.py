@@ -188,8 +188,8 @@ def extract_q27(samples, ui_state: dict | None = None) -> dict:
     return snapshot
 
 
-def _llama_kv_pool(slots) -> dict | None:
-    """Count resident tokens across llama.cpp slots. Idle slots retain their prefix on the GPU."""
+def _slot_kv_pool(slots, used_field: str) -> dict | None:
+    """Count occupied tokens across API slots, including the prefix retained by idle slots."""
     if not isinstance(slots, list):
         return None
     capacity = active = cached = 0
@@ -197,7 +197,7 @@ def _llama_kv_pool(slots) -> dict | None:
         if not isinstance(slot, dict):
             continue
         limit = int(slot.get("n_ctx") or 0)
-        used = min(limit, max(0, int(slot.get("n_prompt_tokens") or 0)))
+        used = min(limit, max(0, int(slot.get(used_field) or 0)))
         capacity += limit
         if slot.get("is_processing"):
             active += used
@@ -216,7 +216,8 @@ def extract(samples, ui_state: dict | list | None = None) -> dict:
         return extract_q27(samples, ui_state=ui_state)
 
     llama = any(name.startswith("llamacpp:") for name in samples)
-    pool = _llama_kv_pool(ui_state) if llama else None
+    basalt = "basalt_generation_tokens_total" in samples
+    pool = _slot_kv_pool(ui_state, "ctx_used" if basalt else "n_prompt_tokens") if llama or basalt else None
     if llama:
         # Both engines expose cumulative counters. Convert names once for the shared tracker.
         names = {
@@ -230,6 +231,29 @@ def extract(samples, ui_state: dict | list | None = None) -> dict:
         }
         samples = {"vllm:" + names.get(key[9:], key[9:]): rows
                    for key, rows in samples.items() if key.startswith("llamacpp:")}
+
+    live_decode = _total(samples, "basalt_decode_tokens_per_second")
+    live_prefill = _total(samples, "basalt_prefill_tokens_per_second")
+    if basalt:
+        names = {
+            "requests_running": "num_requests_running", "requests_waiting": "num_requests_waiting",
+            "requests_finished_total": "request_success_total",
+            "prompt_tokens_total": "prompt_tokens_total", "generation_tokens_total": "generation_tokens_total",
+            "prefix_cache_hit_tokens_total": "prompt_tokens_cached_total",
+            "prefix_cache_query_tokens_total": "prefix_cache_queries_total",
+            "draft_tokens_total": "spec_decode_num_draft_tokens_total",
+            "draft_tokens_accepted_total": "spec_decode_num_accepted_tokens_total",
+            "prompt_seconds_total": "request_prefill_time_seconds_sum",
+            "decode_seconds_total": "request_decode_time_seconds_sum",
+            "time_to_first_token_seconds_sum": "time_to_first_token_seconds_sum",
+            "time_to_first_token_seconds_count": "time_to_first_token_seconds_count",
+            "request_duration_seconds_sum": "e2e_request_latency_seconds_sum",
+            "request_duration_seconds_count": "e2e_request_latency_seconds_count",
+        }
+        samples = {"vllm:" + dest: samples["basalt_" + src] for src, dest in names.items()
+                   if "basalt_" + src in samples}
+        if "vllm:prompt_tokens_cached_total" in samples:
+            samples["vllm:prefix_cache_hits_total"] = samples["vllm:prompt_tokens_cached_total"]
 
     finish = {key: value for key, value in _by_label(samples, "finished_reason", "vllm:request_success_total").items()}
     cached = _total(samples, "vllm:prompt_tokens_cached_total")
@@ -247,14 +271,17 @@ def extract(samples, ui_state: dict | list | None = None) -> dict:
     def number(*names: str) -> float:
         return _total(samples, *names) or 0.0
 
+    prompt = number("vllm:prompt_tokens_total")
+    prefill = max(0.0, prompt - (cached or 0.0)) if basalt else (prompt if llama else 0.0)
     return {
-        "engine": "llama.cpp" if llama else "vllm",
+        "engine": "Basalt" if basalt else ("llama.cpp" if llama else "vllm"),
+        "live_decode_tps": live_decode, "live_prefill_tps": live_prefill,
         "running": number("vllm:num_requests_running"),
         "waiting": number("vllm:num_requests_waiting"),
         "kv_usage": pool["active_pct"] if pool else number("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"),
         "kv_pool": pool,
-        "prompt_tokens": number("vllm:prompt_tokens_total"),
-        "prefill_tokens": number("vllm:prompt_tokens_total") if llama else 0,
+        "prompt_tokens": prompt,
+        "prefill_tokens": prefill,
         "generation_tokens": number("vllm:generation_tokens_total"),
         "cached_tokens": cached,
         "prefix_queries": number("vllm:prefix_cache_queries_total"),
@@ -429,6 +456,11 @@ class Tracker:
         p_t0, p_tok0 = self._prefill_window[0]
         p_span = now - p_t0
         prefill_speed = (prefill_counter - p_tok0) / p_span if p_span > 0 else 0.0
+
+        if snapshot.get("live_decode_tps") is not None:
+            speed = snapshot["live_decode_tps"] if snapshot["running"] else 0.0
+        if snapshot.get("live_prefill_tps") is not None:
+            prefill_speed = snapshot["live_prefill_tps"] if snapshot["running"] else 0.0
 
         if snapshot["running"] > 0:
             # No new token in this tick but some in the last seconds: a pause inside decode, not a prefill.

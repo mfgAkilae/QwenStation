@@ -1,6 +1,7 @@
 import hashlib
 import io
 import tempfile
+import json
 import unittest
 import zipfile
 from pathlib import Path
@@ -95,6 +96,35 @@ class Qwen4Tests(unittest.TestCase):
             server._adopt({"id": config.model_id, "meta": {"n_ctx_train": 1048576}})
         self.assertEqual(server.snapshot()["context"], 32768)
         self.assertEqual(server.snapshot()["max_seqs"], 2)
+
+    def test_adopt_basalt_reports_the_external_runtime_and_metrics(self):
+        config = Config(prefix="station", weights="qwen4-nvfp4", register_clients=False)
+        server = Supervisor(config, launcher=Q27Launcher(config))
+        props = {"basalt": {"version": "0.6.2"}, "modalities": {"vision": False}, "total_slots": 1,
+                 "default_generation_settings": {"n_ctx": 1048576}}
+        info = {"engine": {"kv": "nvfp4", "mtp_max": 8}}
+        with patch("qwen_station.supervisor.http_get", side_effect=[(200, json.dumps(p).encode()) for p in (props, info)]):
+            server._adopt({"id": config.model_id})
+        state = server.snapshot()
+        self.assertEqual((state["context"], state["max_seqs"]), (1048576, 1))
+        self.assertEqual(state["facts"]["external_engine"], "Basalt 0.6.2")
+        self.assertEqual(state["facts"]["external_kv"], "NVFP4")
+        self.assertEqual(state["facts"]["external_spec"], "engine")
+        self.assertFalse(state["facts"]["external_vision"])
+        body = """basalt_generation_tokens_total{model_name="qwen4"} 60
+basalt_prompt_tokens_total{model_name="qwen4"} 1000
+basalt_requests_running{model_name="qwen4"} 1
+basalt_decode_tokens_per_second{model_name="qwen4"} 305
+basalt_prefix_cache_hit_tokens_total{model_name="qwen4"} 400
+basalt_draft_tokens_total{model_name="qwen4"} 80
+basalt_draft_tokens_accepted_total{model_name="qwen4"} 55
+basalt_requests_finished_total{model_name="qwen4",finished_reason="stop"} 2
+"""
+        snap = metrics.extract(metrics.parse_prometheus(body), [{"n_ctx": 1048576, "ctx_used": 1060}])
+        self.assertEqual((snap["engine"], snap["requests"], snap["prefill_tokens"]), ("Basalt", 2, 600))
+        self.assertEqual((snap["generation_tokens"], snap["accepted_tokens"], snap["draft_tokens"]), (60, 55, 80))
+        self.assertEqual(snap["kv_pool"]["cache_tokens"], 1060)
+        self.assertEqual(metrics.Tracker().update(snap)["tps"], 305)
 
     def test_runtime_requires_both_verified_archives_even_with_an_upstream_server(self):
         def zipped(name):

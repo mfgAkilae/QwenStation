@@ -905,7 +905,7 @@ function render() {
   document.title = `${label} · Qwen Station q27`;
   $("title").textContent = s.model.title;
 
-  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", mtp: "MTP", none: "No spec" }[s.model.spec] || s.model.spec;
+  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", mtp: "MTP", engine: "Engine drafting", none: "No spec" }[s.model.spec] || s.model.spec;
   const activeModel = (s.models || []).find((m) => m.id === s.model.weights);
   const wtLabel = activeModel ? activeModel.short : (s.model.weights === "gdnfp4" ? "gdnfp4" : "NVFP4");
   const metaParts = [

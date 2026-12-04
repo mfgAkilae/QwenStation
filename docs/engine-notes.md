@@ -97,6 +97,32 @@ A separate Windows build ported [the upstream QSA row-list change](https://githu
 
 On the same single RTX 5090 and seed 89, the native 1,048,576-token window held 1,015,516 formatted input tokens. The cold request took 210.59 s, prefill reached 4,845 tok/s, and decode reached 70.7 tok/s. All three identifiers and the follow-up function matched. The follow-up took 1.42 s with 1,015,569 cached tokens. At 32,757 input tokens this configuration reached 8,592 tok/s prefill and 101.1 tok/s decode. The release packages use the regular b12977 runtime from the preceding section.
 
+### Basalt on one RTX 5090
+
+Station can monitor a separately launched [Basalt runtime](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694). Start Basalt on the Station API port with the alias `qwen4-35b-a3b-nvfp4`, select the NVFP4 model in Station, then press Start. Station reports the external engine and version, its KV dtype, context, slot occupancy, token counters, draft acceptance, and live rates. Stop the model in the terminal that launched Basalt.
+
+The Windows tests used the [calibrated Basalt pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187), SHA256 `48b940416767872aa20e604afdbbb42eab41c8ad4381d96a36045d8ebc98410a`. Its routed experts use NVFP4. The Q8_0 n-gram embedding table occupies 20.3 GiB in system RAM. Attention K and V use native NVFP4. The additional sparse-attention indexer stores pooled FP32 keys. Basalt's native NVFP4 append/gather parity and QSA top-k tests passed on GPU 0.
+
+With the Basalt CLI and converted pack installed, the corresponding single-GPU launch is
+
+```sh
+basalt serve Qwen4-35B-A3B-NVFP4.basalt --alias qwen4-35b-a3b-nvfp4 --host 127.0.0.1 --port 8000 --gpu 0 --max-running 1 --max-context 1048576 --kv nvfp4 --spec 8 --ple-io ram --resident-experts --vram-reserve-mib 1024 --vision dynamic
+```
+
+All rows below used the same 1,015,516 formatted input tokens, seed 89, one request, a 32,768-token output budget, and one RTX 5090. The output lengths differ by runtime and configuration. Decode rates describe the revision-ID answer.
+
+| Runtime | Cold request | Prefill | Decode | Three exact IDs | Exact function |
+| --- | ---: | ---: | ---: | :---: | :---: |
+| Station Coding in system RAM | 264.47 s | 3,871 tok/s | 26.2 tok/s | Yes | Yes |
+| Station experimental QSA row lists | 210.59 s | 4,845 tok/s | 70.7 tok/s | Yes | Yes |
+| Basalt NVFP4, GPU KV, MTP off | 110.99 s | 9,201 tok/s | 137.4 tok/s | Yes | No |
+| Basalt NVFP4, GPU KV, MTP 8 | 111.64 s | 9,182 tok/s | 302.3 tok/s | Yes | No |
+| Basalt NVFP4, KV streamed from RAM, 65,536 GPU-resident cells, MTP 8 | 114.53 s | 8,947 tok/s | 254.7 tok/s | Yes | No |
+
+At 32,757 input tokens, GPU KV with MTP 8 reached 606.7 tok/s versus 278.6 tok/s with MTP off. Both returned the exact function. At full depth the GPU-KV/MTP run copied constants from function 5106 into function 5146. With dynamic vision enabled, the same full-depth run reached 304.3 tok/s. Giving the exact file path, delimiting the file with its neighbors, and enabling low reasoning effort each still produced incorrect constants on this seed. A second seed (41) returned all three IDs from 1,015,436 input tokens in 111.88 s. Its plain function lookup and exact-path lookup both failed. The exact-path lookup with low reasoning effort returned the correct function on this second seed. The regular NVFP4 Coding and Coding in system RAM profiles keep using the Station runtime.
+
+In a separate agent workflow with the installed Station monitoring Basalt, a client sent a 1,015,009-token request. The model called `read_file` with the correct path. The client read the file from disk and the follow-up reproduced the function with an exact Python syntax tree. Changing `tool_choice` from `required` to `none` between turns gave zero cached tokens and a second 110.7 s prefill. Keeping the same tool schema and `tool_choice=auto` on both turns produced the correct call and the exact function again. After the initial 110.3 s prefill, the follow-up reused 1,015,027 of 1,015,078 input tokens and returned all 44 output tokens in 0.265 s.
+
 ### Throughput profile
 
 The table shows

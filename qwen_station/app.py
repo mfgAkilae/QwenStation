@@ -134,7 +134,8 @@ class Station:
                 pass
         elif state == "ready":
             try:
-                status, body = http_get(f"{base}/metrics", timeout=2.0, key=key)
+                path = "/metrics?format=prometheus" if supervisor.external and supervisor.facts.get("external_engine") else "/metrics"
+                status, body = http_get(base + path, timeout=2.0, key=key)
                 if status != 200:
                     raise OSError(f"HTTP {status}")
                 parsed = metrics.parse_prometheus(body.decode("utf-8", "replace"))
@@ -224,6 +225,9 @@ class Station:
         supervisor = self.supervisor
         snapshot = supervisor.snapshot()
         ready = snapshot["state"] == "ready"
+        external = snapshot["facts"] if snapshot["external"] else {}
+        reported_engine = external.get("external_engine")
+        vision = external.get("external_vision", self.config.vision)
         setup_snap = self.setup.snapshot()
         with self._lock:
             samples = [sample for sample in self.samples if sample["t"] > since]
@@ -232,7 +236,7 @@ class Station:
             "now": round(time.time(), 3),
             "station": {
                 "version": __version__,
-                "engine": self.config.engine_label,
+                "engine": reported_engine or self.config.engine_label,
                 "mock": self.config.mock,
                 "close_action": self.config.close_action,
                 "mode": self.config.mode,
@@ -244,14 +248,16 @@ class Station:
                 "id": self.config.model_id,
                 "quant": qwen4.PROFILES.get(self.config.weights, {}).get("quant"),
                 "title": qwen4.TITLE if self.config.weights in qwen4.PROFILES else MODEL_TITLE,
-                "vision": self.config.vision,
+                "vision": vision,
                 "weights": self.config.weights,
                 "weights_label": WEIGHT_PROFILES.get(self.config.weights, {}).get("label", self.config.weights),
-                "spec": self.config.effective_spec,
+                "spec": external.get("external_spec", self.config.effective_spec),
                 "qwen4_profile": self.config.qwen4_profile if self.config.qwen4_tuning else None,
-                "subtitle": model_subtitle(self.config.kv_cache, self.config.spec, self.config.weights, self.config.qwen4_profile)
-                + (", vision" if self.config.vision else ""),
-                "kv_cache": self.config.qwen4_tuning.kv_label if self.config.qwen4_tuning else self.config.kv_cache,
+                "subtitle": (f"External {reported_engine}" if reported_engine else
+                             model_subtitle(self.config.kv_cache, self.config.spec, self.config.weights, self.config.qwen4_profile))
+                + (", vision" if vision else ""),
+                "kv_cache": (external.get("external_kv", "External") if reported_engine else
+                             self.config.qwen4_tuning.kv_label if self.config.qwen4_tuning else self.config.kv_cache),
                 "context": snapshot["context"],
                 "max_seqs": snapshot["max_seqs"],
                 "subagent_id": "" if self.config.weights in qwen4.PROFILES else SUBAGENT_MODEL_ID,

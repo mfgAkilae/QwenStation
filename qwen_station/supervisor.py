@@ -692,6 +692,7 @@ class Supervisor:
     def _adopt(self, card: dict) -> None:
         context = card.get("max_model_len")
         slots = None
+        external_facts = {}
         if self.config.qwen4_tuning and not self.config.mock:
             try:
                 status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/props",
@@ -700,6 +701,18 @@ class Supervisor:
                     props = json.loads(body)
                     context = props["default_generation_settings"]["n_ctx"]
                     slots = props["total_slots"]
+                    if isinstance(props.get("basalt"), dict):
+                        version = str(props["basalt"].get("version") or "")[:64]
+                        external_facts["external_engine"] = f"Basalt {version}".strip()
+                        external_facts["external_vision"] = bool((props.get("modalities") or {}).get("vision"))
+                        status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/metrics",
+                                                timeout=2.0, key=self.config.api_key)
+                        if status == 200:
+                            metadata = json.loads(body)
+                            engine = metadata.get("engine") if isinstance(metadata, dict) else None
+                            engine = engine if isinstance(engine, dict) else {}
+                            external_facts["external_kv"] = str(engine.get("kv") or "external").upper()
+                            external_facts["external_spec"] = "engine" if int(engine.get("mtp_max") or 0) else "none"
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         sub_ctx = card.get("_subagent_max_model_len")
@@ -709,6 +722,8 @@ class Supervisor:
             self.started_at = None
             self.ready_at = time.time()
             self.facts = {"max_model_len": context, "engine_version": self.config.engine_label} if context else {}
+            if external_facts:
+                self.facts.update(external_facts, engine_version=external_facts["external_engine"])
             if isinstance(slots, int) and slots > 0:
                 self.facts["max_seqs"] = slots
             self._external_subagent = int(sub_ctx) if isinstance(sub_ctx, int) and sub_ctx > 0 else None
@@ -728,7 +743,8 @@ class Supervisor:
         result = clients.register_all(self.config.api_base_url, preset["context"], self.active_slots,
                                       dry_run=not write, variant=variant,
                                       api_key=self.config.api_key, key_file=data_dir() / KEY_FILE,
-                                      vision=self.config.vision, agents=self.config.agents,
+                                      vision=self.facts.get("external_vision", self.config.vision) if self.external else self.config.vision,
+                                      agents=self.config.agents,
                                       kv_cache=self.config.kv_cache, spec=self.config.effective_spec, model_id=self.config.model_id,
                                       subagent=preset.get("subagent_context", 0))
         for entry in result.values():

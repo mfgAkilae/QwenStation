@@ -30,3 +30,93 @@ Measured on RTX 5090 (32 GB, Windows 11, native `q27 v0.8.1`, `gittensor` NVFP4 
 - **Cold prefill:** 12,800 tok/s at 33K tokens; 8,600 tok/s at 129K tokens.
 - **Warm TTFT (prefix cache hit):** 0.22 s at 129K tokens.
 - **Correctness:** 8/8 first-try on the Python coding suite (up to 814.6 tok/s) and 5/5 exact retrieval on the 244K-token multi-needle test (40.36 s).
+
+## Qwen4 35B A3B on RTX 5090
+
+Measured on 2026-12-04 with Windows 11, a GeForce RTX 5090 32 GB, NVIDIA driver 621.40, a Ryzen 9 9950X3D and Qwen Station’s llama.cpp b12977 CUDA 13.5 build.
+
+### Coding profile
+
+Each quant serves one request with the model's native 1,048,576-token window. Input and generated tokens
+share that window. The standard coding-agent configuration sets a 32,768-token output budget.
+The GPU holds the KV cache (NVFP4 keys and values, including the indexer keys). The CPU handles the vision projector and the experts
+in the layers listed below. MTP is disabled. Each profile uses eight context checkpoints. The microbatch and CPU expert split were compared at the full native window using the same 16K input.
+
+The cold test sent a synthetic Python repository through the chat API. Three independent random revision
+IDs were defined near 7%, 51% and 93% of the input. Each response had to reproduce all three in order.
+The request reserved 32,768 tokens for output. Both requests used greedy decoding with reasoning disabled. These measurements cover retrieval on this workload.
+The warm follow-up asked for a different Python function at 34% of the same snapshot. Its parsed syntax tree had to match the original implementation.
+
+| Quant | CPU expert layers / 40 | Microbatch | Actual input tokens | Correct IDs | Cold time | Cold prefill tok/s | Decode tok/s at depth | Warm follow-up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | 18 | 2048 | 1,015,436 | 3/3 | 6.5 min | 2656.4 | 26.3 | 3.4 s |
+| Q6_K | 24 | 2048 | 1,015,512 | 3/3 | 9.7 min | 1785.6 | 22.7 | 3.5 s (wrong constants) |
+| Q8_0 | 31 | 2048 | 1,015,417 | 3/3 | 14.4 min | 1185.0 | 19.7 | 4.1 s |
+| NVFP4 | 18 | 2048 | 1,015,516 | 3/3 | 6.1 min | 2773.2 | 24.1 | 3.1 s |
+
+Q6_K retrieved all three revision IDs but copied the wrong constants when asked for the function by name. A separate run used the same snapshot and seed and added the source path to the follow-up prompt. That follow-up also returned incorrect constants in 4.09 s. At 524,234 input tokens it returned both the IDs and the exact function from its name alone. In the name-only run Q6 returned the body of the immediately preceding function, normalize_5145, under the requested name normalize_5146. With the path it copied the body of normalize_5157.
+
+NVFP4 was also tested on the same 1,015,512-token snapshot as Q6 (seed 57). It retrieved 3/3 revision IDs. Its name-only function follow-up did not match the original syntax tree (2.88 s). Both variants returned the same preceding function body.
+
+With at least 28 GiB of free VRAM before launch, CPU expert tensors occupy 8.17 GiB for Q4, 14.77 GiB for Q6, 24.70 GiB for Q8 and 7.17 GiB for NVFP4. These figures come from the tensors in the selected GGUF layers. The embedding table, projector and runtime buffers use additional memory. Under VRAM pressure Station assigns more expert layers to the CPU. The measured NVFP4 run used 18 CPU expert layers. Its baseline with at least 28 GiB free is 17.
+
+The full attention cache uses 5,760 MiB (2,880 MiB each for keys and values). The indexer stores keys only and uses another 1,440 MiB. The same allocation with Q8_0 keys and Q4_0 values used 11,040 MiB.
+
+The runs used seeds 41 (Q4), 57 (Q6), 73 (Q8) and 89 (NVFP4). To reproduce the Q4 cold request and immediate follow-up, run
+
+```sh
+python tools/bench_context.py --model qwen4-35b-a3b --input-tokens 1015500 --seed 41
+```
+
+Use the selected quantization’s model ID and seed to reproduce another row. Add `--file-path` to include the path in the follow-up prompt.
+
+### Throughput profile
+
+The table shows
+single-request performance with two slots configured, vision enabled, NVFP4 keys and values and Flash Attention.
+Decode is the median of three greedy completions of up to 192 tokens for each short prompt from
+`tools/bench.py`. The reasoning workload is a reasoning problem with thinking disabled, the same setting as
+the code and prose workloads. Prefill uses a separate 4,904-token code prompt. VRAM is the highest
+`nvidia-smi` reading sampled after a request, including the desktop. Rates depend on CPU memory bandwidth,
+context length and the output being generated.
+
+| Quant | CPU expert layers / 40 | MTP draft tokens | Context per slot (2 slots) | Code tok/s | Prose tok/s | Reasoning tok/s | Prefill tok/s | Sampled VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | 0 | 2 | 65,536 | 257 | 196 | 261 | 7,196 | 27.7 GiB |
+| Q6_K | 7 | 1 | 32,768 | 128 | 111 | 137 | 2,128 | 28.6 GiB |
+| Q8_0 | 15 | 1 | 32,768 | 79 | 62 | 80 | 859 | 28.7 GiB |
+| NVFP4 | 0 | 2 | 65,536 | 222 | 179 | 240 | 7,070 | 25.9 GiB |
+
+A single slot receives the entire context pool. Q4 uses the GPU for every expert and the vision projector.
+Q6 and Q8 use eight CPU threads and run the projector on the CPU to leave more VRAM for GPU experts. NVFP4 keeps all experts on the GPU and runs the projector on the CPU. The MTP head uses NVFP4 for its own keys and values.
+All four use memory-mapped n-gram embeddings. The backing tensor occupies 13.1 GiB for Q4 and 20.3 GiB
+for Q6/Q8. NVFP4 maps a separate 19.1 GiB FP8 table. The OS caches pages in RAM as needed. CPU expert tensors occupy about
+4.3 GiB for Q6 and 12.0 GiB for Q8, in addition to the n-gram table and runtime buffers.
+
+The Windows tests sent concurrent chat requests, called a structured tool, described an image and retrieved a
+code from 27,550 input tokens. With Q4, two simultaneous Throughput requests retrieved their separate codes from more than 50,000 input tokens each.
+To measure a local installation with the same prompt classes and streaming output, run:
+
+```sh
+python tools/bench.py --model qwen4-35b-a3b --contexts 0 --repeats 3 --max-tokens 192 --temperature 0 --reasoning-effort none --markdown
+```
+
+### Building the Qwen4 CUDA runtime
+
+Gemma Station uses the NVFP4 KV implementation from the [llama.cpp CUDA branch](https://github.com/mfgAkilae/llama.cpp/commit/37a5a71370be05b2a4885865227defa77014d14f). The Station runtime ports those changes to [upstream b12977](https://github.com/ggml-org/llama.cpp/releases/tag/b12977) for Qwen4. The additional GET_ROWS kernel gathers quantized indexer keys on the GPU. Its two Qwen4-shaped tests exercise full row-index tensors and offset views against the CPU implementation. On the RTX 5090, each native build passed 10 GET_ROWS, 13 SET_ROWS and 45 Flash Attention GPU comparisons.
+
+Use CUDA 13.5, CMake and Ninja. Windows uses a Visual Studio 2022 x64 developer prompt. Linux uses GCC in the NVIDIA CUDA 13.5 Ubuntu 24.04 development image. From the Qwen Station checkout, run the following commands in a shell with the compiler and CUDA toolkit on PATH:
+
+```sh
+git clone --branch b12977 --depth 1 https://github.com/ggml-org/llama.cpp.git llama-src
+git -C llama-src fetch --depth 3 https://github.com/mfgAkilae/llama.cpp.git 37a5a71370be05b2a4885865227defa77014d14f
+git -C llama-src cherry-pick -n 41d0b03e566b5a1d94a087c6313863ba00fae9c3 37a5a71370be05b2a4885865227defa77014d14f
+git -C llama-src apply ../packaging/qwen4-nvfp4-getrows.patch
+cmake -S llama-src -B llama-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120a-real -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF "-DGGML_CUDA_FA_QUANTS=nvfp4-nvfp4;f16-f16;bf16-bf16;q8_0-q8_0;q8_0-q4_0" -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF
+cmake --build llama-build --target llama-server test-backend-ops --parallel
+llama-build/bin/test-backend-ops test -b CUDA0 -o GET_ROWS,SET_ROWS,FLASH_ATTN_EXT -p nvfp4
+```
+
+The single-GPU Linux build disables NCCL so the backend loads on hosts with the NVIDIA driver and the bundled CUDA runtime.
+
+Package the native build with `python packaging/pack-qwen4-runtime.py llama-src llama-build/bin dist/llama-b12977-nvfp4kv-win-x64.zip --msvc-redist "<VS>/VC/Redist/MSVC/<version>/x64"` on Windows. Use `dist/llama-b12977-nvfp4kv-linux-x64.tar.gz` on Linux. Station verifies the SHA256 of the native bundle and its upstream CUDA redistributables before installing them together. On the target Linux host, run the installed server with `--list-devices` and its directory on `LD_LIBRARY_PATH`. The RTX 5090 must appear before starting a model.

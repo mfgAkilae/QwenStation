@@ -24,7 +24,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import gpu, installer, q27_engine
+from . import gpu, installer, q27_engine, qwen4
 from .config import Config, native_prefix, resource_path, save_settings
 from .q27_engine import (
     ENGINE_VERSION,
@@ -44,7 +44,7 @@ MIN_VRAM_MIB = 30000  # RTX 5090 (32 GB)
 # id, label, share of total progress in percent
 WINDOWS_STEPS = (
     ("app", "Install the app", 2),
-    ("engine", "Extract q27 engine", 6),
+    ("engine", "Prepare inference engine", 6),
     ("target", "Prepare model weights", 70),
     ("drafter", "Download speculative drafter", 18),
     ("verify", "Final check", 4),
@@ -135,7 +135,9 @@ def _extract_windows_q27(archive: Path, dest: Path, cancelled=None) -> None:
 class Q27Setup:
     """Unified native first-run setup for Windows and Linux (zero WSL, zero Docker)."""
 
-    min_free_gb = MIN_FREE_GB
+    @property
+    def min_free_gb(self) -> int:
+        return 2 if self.config.weights in qwen4.PROFILES else MIN_FREE_GB
 
     def __init__(self, config: Config, log) -> None:
         self.config = config
@@ -229,34 +231,50 @@ class Q27Setup:
         found: set[str] = set()
         for key, info in WEIGHT_PROFILES.items():
             try:
-                if q27_engine.is_checkpoint_complete(models / info["dir"]):
+                folder = models / info["dir"]
+                if (qwen4.weights_ready(folder, key) if key in qwen4.PROFILES else
+                        q27_engine.is_checkpoint_complete(folder)):
                     found.add(key)
             except OSError:
                 continue
         return found
 
-    def disk_check_for_weights(self, weights_key: str) -> str:
+    def disk_check_for_weights(self, weights_key: str, prefix: Path | None = None) -> str:
         """Return '' if weights_key is already present or enough disk space is free, else an error message."""
         profile = WEIGHT_PROFILES[weights_key]
-        if weights_key in self.installed_weights():
+        models = self._models_root(prefix)
+        if weights_key in qwen4.PROFILES:
+            if qwen4.weights_ready(models / profile["dir"], weights_key):
+                return ""
+        elif weights_key in self.installed_weights():
             return ""
         if q27_engine.find_existing_checkpoint(weights_key) is not None:
             return ""
-        models = self._models_root()
         probe = next((p for p in (models, *models.parents) if p.exists()), Path(models.anchor or "/"))
         try:
             free = shutil.disk_usage(probe).free
         except OSError:
             return f"The storage folder {probe} is not reachable."
         needed = int(profile["bytes"]) + (1 << 30)  # model download + 1 GiB headroom
+        if weights_key in qwen4.PROFILES:
+            target = models / profile["dir"]
+            for name, size in profile["files"].items():
+                dest = target / name
+                part = target / (name + ".part")
+                if dest.is_file() and dest.stat().st_size == size:
+                    needed -= size
+                elif part.is_file() and part.stat().st_size <= size:
+                    needed -= part.stat().st_size
         if free < needed:
             return (f"Only {free / 1e9:.1f} GB free in {probe}. "
-                    f"{profile['label']} needs about {profile['bytes'] / 1e9:.1f} GB to download.")
+                    f"{profile['label']} needs {needed / 1e9:.1f} GB of additional space.")
         return ""
 
     def _models_ready(self, prefix: Path) -> bool:
         models = self._models_root(prefix)
         target = models / WEIGHT_PROFILES[self.config.weights]["dir"]
+        if self.config.weights in qwen4.PROFILES:
+            return qwen4.weights_ready(target, self.config.weights)
         if not q27_engine.is_checkpoint_complete(target):
             return False
         draft_entry = SPEC_PROFILES.get(self.config.spec)
@@ -272,9 +290,9 @@ class Q27Setup:
             return self.state
         prefix = self._prefix()
         info = self.installed()
-        engine_ok = (
+        engine_ok = qwen4.executable(prefix).is_file() if self.config.weights in qwen4.PROFILES else (
             bool(info)
-            and info.get("engine") == bundled_engine_version()
+            and info.get("q27_engine", info.get("engine")) == bundled_engine_version()
             and q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root()) is not None
         )
         models_ok = self._models_ready(prefix)
@@ -365,6 +383,8 @@ class Q27Setup:
         if blocked:
             return "; ".join(f"{check['label']}: {check['detail']}" for check in blocked)
         location, error = self.resolve_location(location)
+        if not error and self.config.weights in qwen4.PROFILES:
+            error = self.disk_check_for_weights(self.config.weights, Path(location))
         if error:
             return error
         with self._lock:
@@ -448,6 +468,11 @@ class Q27Setup:
             self._fail(active, f"Unexpected error: {exc}")
 
     def _prepare_engine(self, prefix: Path) -> None:
+        if self.config.weights in qwen4.PROFILES:
+            qwen4.install_runtime(prefix, lambda n, total: self._set_progress("engine", n, total),
+                                  self._is_cancelled, self.log.add)
+            self._mark("engine", "done")
+            return
         engine_dir = prefix / "engine"
         engine_dir.mkdir(parents=True, exist_ok=True)
         # Copy helper scripts (q27_runner.py, engine.env).
@@ -505,7 +530,8 @@ class Q27Setup:
         profile_key = self.config.weights
         profile = WEIGHT_PROFILES[profile_key]
         target = self._models_root(prefix) / profile["dir"]
-        if q27_engine.is_checkpoint_complete(target):
+        if (qwen4.weights_ready(target, profile_key) if profile_key in qwen4.PROFILES else
+                q27_engine.is_checkpoint_complete(target)):
             self.log.add(f"Model already present: {target}")
             self._mark("target", "skipped")
             return
@@ -526,6 +552,7 @@ class Q27Setup:
             profile["repo"],
             profile["rev"],
             target,
+            include=profile.get("files"),
             progress=lambda done, total: self._set_progress("target", done, total),
             log=lambda msg: self.log.add(msg),
             cancelled=self._is_cancelled,
@@ -533,6 +560,9 @@ class Q27Setup:
         self._mark("target", "done")
 
     def _prepare_drafter(self, prefix: Path) -> None:
+        if self.config.weights in qwen4.PROFILES:
+            self._mark("drafter", "skipped")  # MTP is part of the GGUF file set.
+            return
         spec_key = self.config.spec
         profile = SPEC_PROFILES.get(spec_key)
         if not profile or not profile["dir"]:
@@ -561,8 +591,9 @@ class Q27Setup:
         config.prefix = location
         config.engine_location = location
         # Persist location early so an interrupted setup resumes cleanly in the same folder.
-        save_settings({"mode": "native", "prefix": location, "engine_location": location})
-        self.log.add(f"=== Setup (native q27 {Q27_VERSION}): folder {location}", "step")
+        settings_file = Path(config.config_path) if config.config_path else None
+        save_settings({"mode": "native", "prefix": location, "engine_location": location}, settings_file)
+        self.log.add(f"=== Setup ({config.engine_label}): folder {location}", "step")
 
         if self.platform == "windows":
             self._mark("app", "active")
@@ -585,26 +616,29 @@ class Q27Setup:
         self._prepare_drafter(prefix)
 
         self._mark("verify", "active")
-        runtime = q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root())
-        if runtime is None:
-            return self._fail("verify", "q27 engine runtime files are missing after extraction.")
+        runtime = (qwen4.executable(prefix) if config.weights in qwen4.PROFILES else
+                   q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root()))
+        if runtime is None or not runtime.exists():
+            return self._fail("verify", "Engine runtime files are missing after extraction.")
         if not self._models_ready(prefix):
             return self._fail("verify", "Model or drafter weights are incomplete after download.")
         installed_info = {
-            "engine": bundled_engine_version(),
-            "q27_version": Q27_VERSION,
+            "engine": qwen4.ENGINE if config.weights in qwen4.PROFILES else bundled_engine_version(),
+            "q27_version": None if config.weights in qwen4.PROFILES else Q27_VERSION,
             "platform": self.platform,
             "weights": config.weights,
-            "spec": config.spec,
+            "spec": config.effective_spec,
             "runtime": str(runtime),
             "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        if config.weights in qwen4.PROFILES:
+            previous = self.installed() or {}
+            installed_info["q27_engine"] = previous.get("q27_engine", previous.get("engine"))
         (prefix / "installed.json").write_text(
             json.dumps(installed_info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         self._mark("verify", "done")
 
-        save_settings({"mode": "native", "prefix": location, "engine_location": location})
         self.log.add("=== Setup complete", "step")
         with self._lock:
             self.fresh = True
@@ -621,6 +655,6 @@ def uninstall_message(config: Config) -> str:
     folder = config.prefix or config.engine_location or suggest_location()
     if os.name != "nt":
         return ("Qwen Station q27 is removed: the launcher, the menu entry and the app files. "
-                f"The models are kept.\nTo delete them too (~22 GB): rm -rf {folder}")
+                f"Model data stays in {folder}.")
     return ("Qwen Station q27 is removed when you close this message. The engine and the models are kept.\n\n"
-            f"To delete them too (~22 GB), delete the folder: {folder}")
+            f"The installation folder is {folder}.")

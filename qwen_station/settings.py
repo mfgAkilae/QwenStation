@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 
+from . import qwen4
 from .config import (
     AGENT_IDS,
     ANY_HOST,
@@ -29,7 +30,7 @@ from .q27_engine import SPEC_PROFILES, WEIGHT_PROFILES
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Read when the model starts: a change waits for the next start while the model runs.
-MODEL_KEYS = ("api_host", "api_port", "api_key", "weights", "spec", "kv_cache", "slots",
+MODEL_KEYS = ("api_host", "api_port", "api_key", "weights", "qwen4_profile", "spec", "kv_cache", "slots",
               "main_first", "subagent_context", "vision", "fit_context", "extra_args", "extra_env")
 # Read all the time: a change applies at once.
 APP_KEYS = ("autostart", "check_updates", "close_action", "agents")
@@ -43,6 +44,7 @@ KINDS = {
     "api_key": str,
     "station_port": int,
     "weights": str,
+    "qwen4_profile": str,
     "spec": str,
     "kv_cache": str,
     "slots": int,
@@ -206,6 +208,8 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
         return {}, "The API and the dashboard need different ports.", "api_port"
     if merged["weights"] not in WEIGHT_PROFILES:
         return {}, f"Choose one of: {', '.join(WEIGHT_PROFILES)}.", "weights"
+    if merged["qwen4_profile"] not in qwen4.MODES:
+        return {}, "Choose Coding or Throughput.", "qwen4_profile"
     if merged["spec"] not in SPEC_PROFILES:
         return {}, "Choose DSpine, DFlash2 or Off.", "spec"
     if not 1 <= merged["slots"] <= MAX_SLOTS:

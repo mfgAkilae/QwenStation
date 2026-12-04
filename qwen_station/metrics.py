@@ -188,10 +188,48 @@ def extract_q27(samples, ui_state: dict | None = None) -> dict:
     return snapshot
 
 
-def extract(samples, ui_state: dict | None = None) -> dict:
+def _llama_kv_pool(slots) -> dict | None:
+    """Count resident tokens across llama.cpp slots. Idle slots retain their prefix on the GPU."""
+    if not isinstance(slots, list):
+        return None
+    capacity = active = cached = 0
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        limit = int(slot.get("n_ctx") or 0)
+        used = min(limit, max(0, int(slot.get("n_prompt_tokens") or 0)))
+        capacity += limit
+        if slot.get("is_processing"):
+            active += used
+        else:
+            cached += used
+    if not capacity:
+        return None
+    return {"pool_tokens": capacity, "active_tokens": active, "cache_tokens": cached,
+            "free_tokens": capacity - active - cached, "active_pct": active / capacity,
+            "cache_pct": cached / capacity}
+
+
+def extract(samples, ui_state: dict | list | None = None) -> dict:
     """Flatten q27 or vLLM metric families this tool uses. Missing families become 0."""
     if any(name.startswith("q27:") for name in samples):
         return extract_q27(samples, ui_state=ui_state)
+
+    llama = any(name.startswith("llamacpp:") for name in samples)
+    pool = _llama_kv_pool(ui_state) if llama else None
+    if llama:
+        # Both engines expose cumulative counters. Convert names once for the shared tracker.
+        names = {
+            "requests_processing": "num_requests_running",
+            "requests_deferred": "num_requests_waiting",
+            "tokens_predicted_total": "generation_tokens_total",
+            "tokens_predicted_seconds_total": "request_decode_time_seconds_sum",
+            "prompt_seconds_total": "request_prefill_time_seconds_sum",
+            "prompt_tokens_cached_total": "prompt_tokens_cached_total",
+            "prompt_tokens_total": "prompt_tokens_total",
+        }
+        samples = {"vllm:" + names.get(key[9:], key[9:]): rows
+                   for key, rows in samples.items() if key.startswith("llamacpp:")}
 
     finish = {key: value for key, value in _by_label(samples, "finished_reason", "vllm:request_success_total").items()}
     cached = _total(samples, "vllm:prompt_tokens_cached_total")
@@ -210,11 +248,13 @@ def extract(samples, ui_state: dict | None = None) -> dict:
         return _total(samples, *names) or 0.0
 
     return {
-        "engine": "vllm",
+        "engine": "llama.cpp" if llama else "vllm",
         "running": number("vllm:num_requests_running"),
         "waiting": number("vllm:num_requests_waiting"),
-        "kv_usage": number("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"),
+        "kv_usage": pool["active_pct"] if pool else number("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"),
+        "kv_pool": pool,
         "prompt_tokens": number("vllm:prompt_tokens_total"),
+        "prefill_tokens": number("vllm:prompt_tokens_total") if llama else 0,
         "generation_tokens": number("vllm:generation_tokens_total"),
         "cached_tokens": cached,
         "prefix_queries": number("vllm:prefix_cache_queries_total"),
@@ -403,7 +443,7 @@ class Tracker:
             finished = snapshot["requests"] - self._mark["requests"]
             if finished > 0:
                 self._record(snapshot, now, int(finished), aborted=False)
-            elif snapshot["running"] == 0 and previous["running"] > 0:
+            elif snapshot.get("engine") != "llama.cpp" and snapshot["running"] == 0 and previous["running"] > 0:
                 moved = (snapshot["generation_tokens"] - self._mark["generation_tokens"]
                          + snapshot["prompt_tokens"] - self._mark["prompt_tokens"])
                 if moved > 0:

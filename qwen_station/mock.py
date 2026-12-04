@@ -291,10 +291,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(401, b'{"error":{"message":"Invalid or missing API key."}}')
                 return
             sub_ctx = min(self.state.subagent_context, self.state.context) if self.state.subagent_context > 0 else self.state.context
-            cards = [
-                {"id": MODEL_ID, "object": "model", "owned_by": "local", "max_model_len": self.state.context},
-                {"id": SUBAGENT_MODEL_ID, "object": "model", "owned_by": "local", "max_model_len": sub_ctx},
-            ]
+            model_id = os.environ.get("QWEN_STATION_MOCK_MODEL", MODEL_ID)
+            cards = [{"id": model_id, "object": "model", "owned_by": "local", "max_model_len": self.state.context}]
+            if model_id == MODEL_ID:
+                cards.append({"id": SUBAGENT_MODEL_ID, "object": "model", "owned_by": "local", "max_model_len": sub_ctx})
             self._send(200, json.dumps({"object": "list", "data": cards}).encode())
         elif path == "/mock/last-request":
             self._send(200, json.dumps(self.state.last_request).encode())

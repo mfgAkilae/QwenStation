@@ -72,7 +72,7 @@ foreach ($link in $links) {
   $shortcut = $shell.CreateShortcut($link)
   $shortcut.TargetPath = $env:QS_TARGET
   $shortcut.WorkingDirectory = Split-Path $env:QS_TARGET
-  $shortcut.Description = 'Start and monitor Qwen3.8 on the native q27 engine'
+  $shortcut.Description = 'Start and monitor Qwen4 or Qwen3.8 on the RTX 5090'
   $shortcut.Save()
 }
 """
@@ -140,7 +140,7 @@ def desktop_entry(command: str) -> str:
     """The menu entry. The command is quoted the way the desktop entry specification asks for."""
     quoted = '"' + "".join("\\" + char if char in '"`$\\' else char for char in command) + '"'
     return ("[Desktop Entry]\nType=Application\nName=Qwen Station q27\n"
-            "Comment=Start and monitor Qwen3.8 on the native q27 engine\n"
+            "Comment=Start and monitor Qwen4 or Qwen3.8 on the RTX 5090\n"
             f"Exec={quoted}\nIcon=qwen-station-q27\nTerminal=false\nCategories=Development;Science;\n")
 
 

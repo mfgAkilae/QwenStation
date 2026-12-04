@@ -538,15 +538,15 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
       <div class="tablewrap" id="requests"></div>
     </section>
 
-    <section class="panel span2" id="modelsSection" aria-label="Specialized models">
+    <section class="panel span2" id="modelsSection" aria-label="Models">
       <div class="models-head">
         <div class="models-title">
-          <h2>Specialized models</h2>
+          <h2>Models</h2>
           <span class="chip accent" id="activeModelChip"></span>
         </div>
         <div class="std-bar" id="stdModels" aria-label="Standard models"></div>
       </div>
-      <p class="models-intro">Verified Qwen3.8 27B NVFP4 variants that run at full q27 speed. Click any model to download (resumable) and load it automatically.</p>
+      <p class="models-intro">Select a model to download its weights and start its engine.</p>
       <div class="model-grid" id="extraModels"></div>
       <p class="models-foot">All variants serve on the same API endpoint and model ID (<code>qwen38-gittensor-dflash</code>), so every connected coding agent uses the active model without reconfiguration.</p>
     </section>
@@ -602,8 +602,16 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
     </section>
 
     <section class="s-sec" aria-label="Subagents and slots">
-      <div class="s-head"><h3>Subagents &amp; slots</h3><small>0 extra VRAM — shares loaded weights</small></div>
+      <div class="s-head"><h3>Subagents &amp; slots</h3><small id="slotsNote">0 extra VRAM — shares loaded weights</small></div>
       <div class="s-card">
+        <div class="s-field" data-key="qwen4_profile" hidden>
+          <label for="qwen4Profile">Qwen4 context profile</label>
+          <select id="qwen4Profile">
+            <option value="coding">Coding (1,048,576 tokens)</option>
+            <option value="throughput">Throughput (up to two concurrent requests)</option>
+          </select>
+          <p class="err" hidden></p>
+        </div>
         <div class="s-row" data-key="main_first">
           <div>
             <label for="mainFirst">Main session first (Subagent model)</label>
@@ -740,7 +748,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
 
         <div class="adv-toggles">
           <div class="adv-toggle">
-            <div><label for="vision">Vision</label><small>Images &amp; video via host RAM (0 VRAM)</small></div>
+            <div><label for="vision">Vision</label><small>Enable image input for the selected model</small></div>
             <input class="switch" id="vision" type="checkbox" role="switch">
           </div>
           <div class="adv-toggle">
@@ -896,12 +904,12 @@ function render() {
   document.title = `${label} · Qwen Station q27`;
   $("title").textContent = s.model.title;
 
-  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", none: "No spec" }[s.model.spec] || s.model.spec;
+  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", mtp: "MTP", none: "No spec" }[s.model.spec] || s.model.spec;
   const activeModel = (s.models || []).find((m) => m.id === s.model.weights);
   const wtLabel = activeModel ? activeModel.short : (s.model.weights === "gdnfp4" ? "gdnfp4" : "NVFP4");
   const metaParts = [
     wtLabel,
-    s.model.kv_cache === "fp8" ? "FP8 KV" : "NVFP4 KV",
+    s.model.kv_cache.toUpperCase() + " KV",
     specLabel,
     s.model.max_seqs > 1 ? `${s.model.max_seqs} slots` : null,
   ].filter(Boolean);
@@ -929,6 +937,7 @@ function render() {
   $("warnText").textContent = s.warning || waiting;
 
   const select = $("preset");
+  select.hidden = Boolean(s.model.quant);
   if (!select.options.length) {
     for (const [key, value] of Object.entries(s.presets)) select.add(new Option(`${value.label}`, key));
   }
@@ -1132,7 +1141,7 @@ function renderLadder(s) {
   const typical = s.phases.reduce((sum, phase) => sum + phase.typical, 0);
   $("elapsed").textContent = duration(elapsed);
   $("eta").textContent = elapsed <= typical * 2.5
-    ? "Loading native q27 engine (~10–30 s)"
+    ? "Loading " + s.station.engine
     : "Loading weights from disk…";
   let done = 0;
   $("steps").innerHTML = s.phases.map((phase) => {
@@ -1153,14 +1162,15 @@ function renderNotice(s) {
   let html = "";
   const checks = (s.preflight || []).map((c) => `<li class="${c.ok ? "ok" : "no"}">${icon(c.ok ? "check" : "x")}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`).join("");
   const setup = s.setup || {};
-  if (setup.state === "checking") html = `<h2>Checking installation</h2><p>Verifying native q27 engine and model weights.</p>`;
+  if (setup.state === "checking") html = `<h2>Checking installation</h2><p>Verifying the engine and model weights.</p>`;
   else if (setup.state === "needed") {
     const update = setup.reason === "update", models = setup.reason === "models", linux = setup.platform === "linux";
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
-    const title = models ? "Download selected weights" : update ? "Update q27 engine" : "Set up Qwen Station q27";
-    const intro = models
+    const title = models ? "Download selected weights" : update ? "Prepare selected engine" : "Set up Qwen Station q27";
+    const q4 = Boolean(s.model.quant);
+    const intro = q4 ? `Setup prepares llama.cpp and the Qwen4 ${esc(s.model.quant)} weights, MTP head and vision projector.` : models
       ? "The selected weight or drafter profile is not downloaded yet."
       : update
       ? "This version ships a newer q27 engine. Existing weights stay untouched."
@@ -1168,8 +1178,8 @@ function renderNotice(s) {
       ? "Native Linux runtime (no Docker, no root). Setup prepares the model and DSpine drafter and reuses local weights automatically."
       : "Native Windows runtime (no WSL, no Docker). Setup unpacks q27, prepares the model and DSpine drafter, and reuses local weights automatically.";
     html = `<h2>${title}</h2><p>${intro}</p>
-      <ul class="facts"><li><b>Download:</b> up to ~22 GB (skipped if local weights exist, resumable + SHA256)</li>
-        <li><b>Disk space:</b> at least ${setup.min_free_gb} GB free</li></ul>
+      <ul class="facts"><li><b>Download:</b> up to ${q4 ? Math.ceil(((s.models || []).find(m => m.id === s.model.weights).bytes / 1e9) + 1) : "22"} GB (existing weights are reused)</li>
+        <li><b>Disk space:</b> ${q4 ? "Allow space for the selected weights on your SSD and 2 GiB for setup." : `at least ${setup.min_free_gb} GB free`}</li></ul>
       <ul>${needs}</ul>
       <div class="field"><label for="setupLocation">Install folder</label>
         <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}>
@@ -1327,8 +1337,8 @@ function renderKvPool(s) {
   $("kvBarActive").style.width = `${Math.min(100, activePct).toFixed(1)}%`;
   $("kvBarCache").style.width = `${Math.min(100 - activePct, cachePct).toFixed(1)}%`;
   $("kvPoolMeta").textContent = cap ? `${nf0.format(totalPct)}% used · ${shortK(cap)} pool` : "";
-  const ckpts = pool ? `${nf0.format(pool.checkpoints)} ckpt${pool.checkpoints === 1 ? "" : "s"}` : "warm cache";
-  const evict = pool && pool.evicted ? `${nf0.format(pool.evicted)} evicted` : "0 evicted";
+  const ckpts = pool && pool.checkpoints != null ? `${nf0.format(pool.checkpoints)} ckpt${pool.checkpoints === 1 ? "" : "s"}` : "warm cache";
+  const evict = pool && pool.evicted != null ? `${nf0.format(pool.evicted)} evicted` : "available";
   $("kvLegend").innerHTML = `
     <div class="kv-item"><span class="k"><i class="dot" style="background:var(--data)"></i>Active</span><span class="v">${shortK(activeTok)}</span><small>${nf1.format(activePct)}% in slots</small></div>
     <div class="kv-item"><span class="k"><i class="dot" style="background:var(--good)"></i>Prefix cache</span><span class="v">${shortK(cacheTok)}</span><small>${nf1.format(cachePct)}% · ${esc(ckpts)}</small></div>
@@ -1490,7 +1500,7 @@ function renderModels(s) {
     const disabled = isLoaded || isBusy || busyDownload || busySwitch;
     const tag = isLoaded ? " · loaded" : m.downloading ? " · downloading…" : m.active && loading ? " · loading…"
       : m.installed ? "" : ` · ${nf1.format(m.bytes / 1e9)} GB`;
-    return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${disabled ? "disabled" : ""} title="${esc(m.summary)}">${esc(m.label)}${esc(tag)}</button>`;
+    return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${disabled ? "disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">${esc(m.label)}${esc(tag)}</button>`;
   }).join("");
 
   const toneClass = { warn: "warn", accent: "main", sub: "sub", good: "decode" };
@@ -1918,8 +1928,33 @@ function updateSettings() {
   if (keyDraft) $("keyValue").textContent = keyDraft;
   const shownHost = host === ANY ? (settingsData.primary || "&lt;this-machine-ip&gt;") : host;
   const slotsNum = Number($("slots").value) || 1;
+  const wtOpt = (settingsData.weights_options || []).find((o) => o.id === $("weights").value);
+  const q4 = Boolean(wtOpt?.quant);
+  const slotsNote = $("slotsNote");
+  slotsNote.dataset.original ??= slotsNote.textContent;
+  const tuning = wtOpt?.modes?.[$("qwen4Profile").value];
+  const coding = q4 && $("qwen4Profile").value === "coding";
+  $("qwen4Profile").closest(".s-field").hidden = !q4;
+  $("slots").closest(".s-field").hidden = coding;
+  $("spec").closest(".s-field").hidden = coding;
+  slotsNote.textContent = tuning
+    ? (coding ? "One coding request" : "Up to two concurrent requests") + " · "
+      + nf0.format(tuning.context / Math.min(tuning.slots, Math.max(1, slotsNum))) + " tokens per slot"
+    : slotsNote.dataset.original;
+  for (const id of ["kvCache", "precisionBoost", "mainFirst", "fitContext", "extraEnv", "extraArgs", "subagentContext"]) {
+    const field = $(id).closest(".s-field, .s-row, .adv-toggle");
+    if (field) field.hidden = q4;
+  }
+  const specSelect = $("spec");
+  const enabledSpec = specSelect.value === "none" ? "dspine" : specSelect.value;
+  for (const option of specSelect.options) {
+    option.dataset.original ??= option.textContent;
+    option.hidden = q4 && option.value !== "none" && option.value !== enabledSpec;
+    option.textContent = q4 && option.value !== "none" ? "Qwen4 MTP" : option.dataset.original;
+  }
+  $("slots").title = q4 ? "Qwen4 uses up to two slots sharing the context pool." : "";
   const several = slotsNum >= 2;
-  const subOn = several && $("mainFirst").checked;
+  const subOn = !q4 && several && $("mainFirst").checked;
   $("subagentContextRow").style.opacity = subOn ? "1" : ".5";
   $("subagentContext").disabled = !subOn;
   const model = store.state && store.state.model;
@@ -1932,7 +1967,7 @@ function updateSettings() {
 
   const clientParts = [
     `<span>URL <code>http://${esc(shownHost)}:${esc(port)}/v1</code></span>`,
-    `<span>Model <code>${esc(settingsData.model)}</code></span>`,
+    `<span>Model <code>${esc(wtOpt?.model_id || settingsData.model)}</code></span>`,
     subOn && settingsData.subagent_model ? `<span>Subagent <code>${esc(settingsData.subagent_model)}</code></span>` : "",
   ].filter(Boolean);
   $("connectList").innerHTML = clientParts.join("");
@@ -1950,16 +1985,15 @@ function updateSettings() {
   }
 
   // Live 1-line summary in Advanced drawer header
-  const wtOpt = (settingsData.weights_options || []).find((o) => o.id === $("weights").value);
   const wtLabel = wtOpt ? (wtOpt.short || wtOpt.label) : $("weights").value;
   const specLabel = { dspine: "DSpine", dflash2: "DFlash2", none: "No spec" }[$("spec").value] || $("spec").value;
   const kvLabel = $("kvCache").value === "fp8" ? "FP8 KV" : "NVFP4 KV";
   const sumParts = [
-    wtLabel, specLabel, kvLabel,
-    prec ? `A4X2 ${prec}` : null,
+    wtLabel, coding ? "Coding" : q4 && $("spec").value !== "none" ? "MTP" : specLabel, tuning ? tuning.kv + " KV" : kvLabel,
+    !q4 && prec ? `A4X2 ${prec}` : null,
     $("vision").checked ? "Vision" : null,
     `Port ${port}`,
-    $("extraArgs").value.trim() ? "CLI flags" : null,
+    !q4 && $("extraArgs").value.trim() ? "CLI flags" : null,
   ].filter(Boolean);
   $("advancedSummary").textContent = sumParts.join(" · ");
 }
@@ -2017,6 +2051,7 @@ function fillSettings(data) {
     }
   }
   wtSel.value = v.weights;
+  $("qwen4Profile").value = v.qwen4_profile;
   $("spec").value = v.spec;
   $("slots").value = v.slots;
   $("mainFirst").checked = !!v.main_first;
@@ -2070,7 +2105,7 @@ async function saveSettings() {
   const numbers = { api_port: whole("apiPort"), station_port: whole("stationPort"), slots: whole("slots") };
   for (const [key, value] of Object.entries(numbers)) if (value === null) { settingsError(key, "Enter a whole number."); return; }
   const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
-    weights: $("weights").value, spec: $("spec").value, kv_cache: $("kvCache").value,
+    weights: $("weights").value, qwen4_profile: $("qwen4Profile").value, spec: $("spec").value, kv_cache: $("kvCache").value,
     main_first: $("mainFirst").checked, subagent_context: Number($("subagentContext").value) || 0,
     fit_context: $("fitContext").checked, vision: $("vision").checked,
     autostart: $("autostart").checked, check_updates: $("checkUpdates").checked,

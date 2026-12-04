@@ -19,7 +19,7 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from . import clients, gpu, installer, q27_engine
+from . import clients, gpu, installer, q27_engine, qwen4
 from .config import (ANY_HOST, KEY_FILE, LOCAL_HOST, MODEL_ID, PRESETS, SUBAGENT_MODEL_ID, Config, app_dir, data_dir,
                      resource_path)
 from .q27_engine import Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
@@ -104,17 +104,17 @@ _PREFIX = re.compile(r"^\[(?:api|q27|sched)\]\s*")
 
 # key, label, log marker that opens the phase, typical seconds
 PHASES = (
-    ("prepare", "Prepare q27 runtime", None, 1),
-    ("boot", "Start API server", re.compile(r"\[api\] serving |=== Starting the mock server"), 2),
-    ("weights", "Load model & draft weights", re.compile(r"\[q27\] memory budget:|Loading model from scratch"), 12),
-    ("kv", "Allocate KV cache & CUDA graphs", re.compile(r"\[q27\] loaded .* of weights|\[q27\] kv pool:|GPU KV cache size"), 5),
-    ("api", "Engine ready", re.compile(r"\[api\] engine ready:|Application startup complete\."), 1),
+    ("prepare", "Prepare runtime", None, 1),
+    ("boot", "Start API server", re.compile(r"\[api\] serving |=== Starting the mock server|llama_server: initializing"), 2),
+    ("weights", "Load model & draft weights", re.compile(r"\[q27\] memory budget:|Loading model from scratch|load_model: loading model"), 12),
+    ("kv", "Allocate KV cache & CUDA graphs", re.compile(r"\[q27\] loaded .* of weights|\[q27\] kv pool:|GPU KV cache size|load_model: initializing, n_slots"), 5),
+    ("api", "Engine ready", re.compile(r"\[api\] engine ready:|Application startup complete\.|server_run_i: model loaded"), 1),
 )
 _FACTS = (
     ("kv_tokens", re.compile(r"(?:kv pool: \d+ pages \(|GPU KV cache size: )([\d,]+) tokens"),
      lambda text: int(text.replace(",", ""))),
     ("model_gib", re.compile(r"(?:weights\s+device\s+|Model loading took )([\d.]+) GiB"), float),
-    ("max_model_len", re.compile(r"(?:max_tokens |Using max model len )(\d+)"), int),
+    ("max_model_len", re.compile(r"(?:max_tokens |Using max model len |n_ctx_slot = )(\d+)"), int),
     ("free_gib", re.compile(r"(?:free at start |Initial free memory )([\d.]+) GiB"), float),
 )
 _HINTS = (
@@ -235,6 +235,8 @@ class Q27Launcher:
         return installed
 
     def command(self, preset: dict) -> list[str]:
+        if self.config.weights in qwen4.PROFILES:
+            return qwen4.command(self.config, self.weights_path(), preset["context"], (self.card or {}).get("mem_free"))
         runtime = self.runtime_path() or (self.prefix_path() / "engine" / "q27")
         python = q27_engine.q27_python_path(runtime, sys.executable)
         args = [
@@ -260,6 +262,17 @@ class Q27Launcher:
 
     def environment(self, preset: dict | None = None) -> dict[str, str]:
         env = dict(os.environ)
+        if self.config.weights in qwen4.PROFILES:
+            if self.gpu_index is not None:
+                env["CUDA_VISIBLE_DEVICES"] = str(self.gpu_index)
+            if self.config.api_key:
+                env["LLAMA_API_KEY"] = self.config.api_key
+            else:
+                env.pop("LLAMA_API_KEY", None)
+            if os.name != "nt":
+                lib = qwen4.executable(self.prefix_path()).parent
+                env["LD_LIBRARY_PATH"] = os.pathsep.join([str(lib), *filter(None, [env.get("LD_LIBRARY_PATH")])])
+            return env
         env.pop("QWEN_STATION_API_KEY", None)
         env["SERVED_MODEL_NAME"] = MODEL_ID
         env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
@@ -315,10 +328,14 @@ class Q27Launcher:
                 process.kill()
 
     def distro_check(self) -> tuple[bool, str]:
-        return True, f"{platform.system()} {platform.release()} (q27 {Q27_VERSION})"
+        return True, f"{platform.system()} {platform.release()} ({self.config.engine_label})"
 
     def file_checks(self, preset: dict | None = None) -> list[dict]:
         missing: list[str] = []
+        if self.config.weights in qwen4.PROFILES:
+            ready = qwen4.executable(self.prefix_path()).is_file() and qwen4.weights_ready(self.weights_path(), self.config.weights)
+            return [{"id": "files", "label": "Installation", "ok": ready, "blocking": True,
+                     "detail": str(self.weights_path()) if ready else "Run setup to install Qwen4 and llama.cpp."}]
         if self.runtime_path() is None:
             missing.append("The q27 engine runtime is not set up")
         weights = self.weights_path()
@@ -348,6 +365,7 @@ class MockLauncher:
 
     def environment(self, preset: dict | None = None) -> dict[str, str]:
         env = dict(os.environ)
+        env["QWEN_STATION_MOCK_MODEL"] = self.config.model_id
         env.pop("QWEN_STATION_API_KEY", None)
         env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
         sub_ctx = int(preset.get("subagent_context", 0)) if preset else 0
@@ -446,6 +464,7 @@ class Supervisor:
                 "warning": self.warning if self.state in ("starting", "ready") else "",
                 "preset": self.preset,
                 "context": preset["context"],
+                "max_seqs": self.active_slots,
                 "subagent_context": preset.get("subagent_context"),
                 "subagent_fits": preset.get("subagent_fits"),
                 "preflight": self.preflight,
@@ -474,7 +493,7 @@ class Supervisor:
             except (ValueError, AttributeError):
                 data = []
             cards = [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
-            main_card = next((card for card in cards if card.get("id") == MODEL_ID), None)
+            main_card = next((card for card in cards if card.get("id") == self.config.model_id), None)
             if main_card is not None:
                 sub_card = next((card for card in cards if card.get("id") == SUBAGENT_MODEL_ID), None)
                 if sub_card is not None and sub_card.get("max_model_len") != main_card.get("max_model_len"):
@@ -505,7 +524,13 @@ class Supervisor:
                 row = None
                 checks.append({"id": "vram", "label": "Free VRAM", "ok": False, "blocking": False,
                                "detail": f"Cannot read nvidia-smi: {exc}"})
-            if row and row.get("mem_total") and row.get("mem_free") is not None:
+            if row and self.config.weights in qwen4.PROFILES:
+                free = row.get("mem_free")
+                cpu_layers, required = qwen4.expert_placement(self.config, free)
+                checks.append({"id": "vram", "label": "Free VRAM", "blocking": False,
+                               "ok": free is not None and free >= required,
+                               "detail": f"{free or 0} MiB free, at least {required} MiB needed. Experts from {cpu_layers} layers run on CPU."})
+            elif row and row.get("mem_total") and row.get("mem_free") is not None:
                 preset = PRESETS[self.preset]
                 reserve = FIT_RESERVE_GIB.get(self.config.weights, 17.5)
                 kv_cache = self.config.kv_cache
@@ -571,6 +596,10 @@ class Supervisor:
                 self.log.add(f"Start aborted: {exc!r}", "error")
                 self._fail(f"Start aborted: {exc}")
 
+    @property
+    def active_slots(self) -> int:
+        return self.facts.get("max_seqs", self.config.active_slots) if self.external else self.config.active_slots
+
     def main_first(self) -> bool:
         """The setting applies: it needs at least 2 concurrent slots."""
         return self.config.main_first and self.config.slots > 1
@@ -578,6 +607,10 @@ class Supervisor:
     def effective_preset(self) -> dict:
         """The preset, with context replaced when fitted to the free VRAM."""
         preset = dict(PRESETS[self.preset])
+        if self.config.weights in qwen4.PROFILES:
+            configured = self.config.qwen4_tuning.pool_tokens // self.config.active_slots
+            preset["context"] = self.facts.get("max_model_len", configured) if self.external else configured
+            return preset
         preset["kv_bytes"] = kv_pool_bytes(preset["context"], self.config.kv_cache)
         if self.fitted:
             preset["context"] = self.fitted[0]
@@ -618,7 +651,7 @@ class Supervisor:
             self._prepare_network()
         with self._lock:
             self.generation += 1
-            self.facts = {"engine_version": f"q27 {Q27_VERSION}"}
+            self.facts = {"engine_version": self.config.engine_label}
             self.started_at = time.time()
             self.ready_at = None
             self._phase_index = 0
@@ -639,9 +672,9 @@ class Supervisor:
         sub_note = (f", main session first, subagents up to {preset['subagent_context']} tokens"
                     if preset.get("subagent_context") else "")
         self.log.add(
-            f"=== Start q27 {Q27_VERSION}: preset {self.preset}, context {preset['context']}, "
-            f"{self.config.kv_cache.upper()} KV, spec={self.config.spec}, weights={self.config.weights}, "
-            f"{self.config.slots} slot(s){sub_note}",
+            f"=== Start {self.config.engine_label}: context {preset['context']}, "
+            f"spec={self.config.effective_spec}, weights={self.config.weights}, "
+            f"{self.config.active_slots} slot(s){sub_note}",
             "step",
         )
         try:
@@ -658,13 +691,26 @@ class Supervisor:
 
     def _adopt(self, card: dict) -> None:
         context = card.get("max_model_len")
+        slots = None
+        if self.config.qwen4_tuning and not self.config.mock:
+            try:
+                status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/props",
+                                        timeout=2.0, key=self.config.api_key)
+                if status == 200:
+                    props = json.loads(body)
+                    context = props["default_generation_settings"]["n_ctx"]
+                    slots = props["total_slots"]
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         sub_ctx = card.get("_subagent_max_model_len")
         with self._lock:
             self.generation += 1
             self.external = True
             self.started_at = None
             self.ready_at = time.time()
-            self.facts = {"max_model_len": context, "engine_version": f"q27 {Q27_VERSION}"} if context else {}
+            self.facts = {"max_model_len": context, "engine_version": self.config.engine_label} if context else {}
+            if isinstance(slots, int) and slots > 0:
+                self.facts["max_seqs"] = slots
             self._external_subagent = int(sub_ctx) if isinstance(sub_ctx, int) and sub_ctx > 0 else None
             for name, values in PRESETS.items():
                 if values["context"] == context:
@@ -679,11 +725,11 @@ class Supervisor:
     def refresh_clients(self, write: bool) -> None:
         preset = self.effective_preset()
         variant = "" if self.config.weights == "gittensor" else WEIGHT_PROFILES.get(self.config.weights, {}).get("short", self.config.weights)
-        result = clients.register_all(self.config.api_base_url, preset["context"], self.config.slots,
+        result = clients.register_all(self.config.api_base_url, preset["context"], self.active_slots,
                                       dry_run=not write, variant=variant,
                                       api_key=self.config.api_key, key_file=data_dir() / KEY_FILE,
                                       vision=self.config.vision, agents=self.config.agents,
-                                      kv_cache=self.config.kv_cache, spec=self.config.spec,
+                                      kv_cache=self.config.kv_cache, spec=self.config.effective_spec, model_id=self.config.model_id,
                                       subagent=preset.get("subagent_context", 0))
         for entry in result.values():
             if entry.get("changed"):

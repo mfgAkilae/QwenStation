@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import qwen4
 from .q27_engine import DEFAULT_SPEC, DEFAULT_WEIGHTS, Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
 
 MODEL_ID = "qwen38-gittensor-dflash"
@@ -27,7 +28,12 @@ def model_subtitle(
     kv_cache: str = DEFAULT_KV_CACHE,
     spec: str = DEFAULT_SPEC,
     weights: str = DEFAULT_WEIGHTS,
+    qwen4_profile: str = "coding",
 ) -> str:
+    if weights in qwen4.PROFILES:
+        tuning = qwen4.PROFILES[weights]["modes"][qwen4_profile]
+        spec_label = "MTP" if tuning.draft_tokens and spec != "none" else "no spec"
+        return f"{qwen4.PROFILES[weights]['quant']}, {qwen4_profile}, {tuning.kv_label} KV, {spec_label} ({qwen4.ENGINE})"
     kv = KV_CACHE_TYPES.get(kv_cache, kv_cache)
     spec_label = {"dspine": "DSpine", "dflash2": "DFlash2", "none": "no spec"}.get(spec, spec)
     weight_label = WEIGHT_PROFILES.get(weights, {}).get("short", "NVFP4")
@@ -73,6 +79,7 @@ class Config:
     engine_location: str = ""  # persisted alias for prefix
     preset: str = "262k"
     weights: str = DEFAULT_WEIGHTS  # "gittensor" | "gdnfp4"
+    qwen4_profile: str = "coding"
     spec: str = DEFAULT_SPEC  # "dspine" | "dflash2" | "none"
     lan: bool = False  # older switch: the same as api_host "0.0.0.0"
     api_host: str = ""  # where the API listens: 127.0.0.1, 0.0.0.0 or one address of this machine. Empty: by `lan`
@@ -101,6 +108,32 @@ class Config:
     extra: dict = field(default_factory=dict)
 
     @property
+    def model_id(self) -> str:
+        return qwen4.PROFILES[self.weights]["model_id"] if self.weights in qwen4.PROFILES else MODEL_ID
+
+    @property
+    def engine_label(self) -> str:
+        return qwen4.ENGINE if self.weights in qwen4.PROFILES else f"q27 {Q27_VERSION}"
+
+    @property
+    def qwen4_tuning(self) -> qwen4.Tuning | None:
+        if self.weights in qwen4.PROFILES:
+            return qwen4.PROFILES[self.weights]["modes"][self.qwen4_profile]
+        return None
+
+    @property
+    def active_slots(self) -> int:
+        tuning = self.qwen4_tuning
+        return min(tuning.max_slots, self.slots) if tuning else self.slots
+
+    @property
+    def effective_spec(self) -> str:
+        tuning = self.qwen4_tuning
+        if tuning:
+            return "mtp" if tuning.draft_tokens and self.spec != "none" else "none"
+        return self.spec
+
+    @property
     def bind_host(self) -> str:
         """The address the API listens on."""
         return self.api_host or (ANY_HOST if self.lan else LOCAL_HOST)
@@ -127,6 +160,8 @@ class Config:
             raise ValueError("mode must be 'native'")
         if self.weights not in WEIGHT_PROFILES:
             raise ValueError(f"weights must be one of: {', '.join(WEIGHT_PROFILES)}")
+        if self.qwen4_profile not in qwen4.MODES:
+            raise ValueError(f"qwen4_profile must be one of: {', '.join(qwen4.MODES)}")
         if self.spec not in SPEC_PROFILES:
             raise ValueError(f"spec must be one of: {', '.join(SPEC_PROFILES)}")
         if isinstance(self.slots, bool) or not 1 <= self.slots <= MAX_SLOTS:
@@ -196,6 +231,7 @@ _FILE_KEYS = {
     "engine_location": str,
     "preset": str,
     "weights": str,
+    "qwen4_profile": str,
     "spec": str,
     "lan": bool,
     "api_host": str,

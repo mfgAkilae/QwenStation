@@ -118,6 +118,7 @@ test("save settings and start and stop the mock model from the dashboard", async
   page.on("dialog", dialog => dialog.accept());
   await page.locator("#openSettings").click();
   const slots = page.locator("#slots");
+  await page.locator("#settings[open]").waitFor();
   const original = await slots.inputValue();
   const next = original === "2" ? "3" : "2";
   await slots.fill("999");
@@ -189,10 +190,68 @@ test("specialized models area lists all 4 verified variants and switches cleanly
   await page.locator("#activeModelChip").filter({hasText:/Whitehat Cybersecurity/}).waitFor({timeout:15000});
   // Opening Settings while a specialized model is active must populate #weights and allow saving cleanly.
   await page.locator("#openSettings").click();
-  assert.equal(await page.locator("#weights option").count(), 6);
+  await page.locator("#settings[open]").waitFor();
+  assert.equal(await page.locator("#weights option").count(), 10);
   assert.equal(await page.locator("#weights").inputValue(), "whitehat");
   await page.locator("#settingsSave").click();
   await page.locator("dialog").waitFor({state:"hidden"});
   await page.locator('#stdModels [data-switch-model="gittensor"]').click();
   await page.locator("#activeModelChip").filter({hasText:/Gittensor NVFP4/}).waitFor({timeout:15000});
+});
+
+test("Qwen4 can be selected and switched back from the model catalog", async t => {
+  const page = await dashboard(t);
+  page.on("dialog", dialog => dialog.accept());
+  for (const [weights, model] of [["qwen4", "qwen4-35b-a3b"], ["qwen4-q6", "qwen4-35b-a3b-q6-k"], ["qwen4-q8", "qwen4-35b-a3b-q8-0"], ["qwen4-nvfp4", "qwen4-35b-a3b-nvfp4"]]) {
+    const generation = await page.evaluate(() => store.state.generation);
+    await page.locator(`#stdModels [data-switch-model="${weights}"]`).click();
+    await page.waitForFunction(previous => store.state.generation > previous && store.state.state === "ready",
+                               generation, {timeout: 60000});
+    await page.locator("#modelId").filter({hasText: model}).waitFor();
+    await page.locator("#stateLabel").filter({hasText:/^Ready$/}).waitFor({timeout:60000});
+    assert.equal(await page.locator("#modelId").innerText(), model);
+    await page.locator("#openSettings").click();
+    await page.locator("#settings[open]").waitFor();
+    assert.equal(await page.locator("#weights").inputValue(), weights);
+    assert.equal(await page.locator("#qwen4Profile").inputValue(), "coding");
+    assert.match(await page.locator("#slotsNote").innerText(), /1,048,576 tokens per slot/);
+    assert.equal(await page.locator("#slots").isVisible(), false);
+    await page.locator("#qwen4Profile").selectOption("throughput");
+    assert.equal(await page.locator("#slots").isVisible(), true);
+    assert.match(await page.locator("#slotsNote").innerText(), /Up to two concurrent requests/);
+    if (weights === "qwen4-q8") {
+      const restartAfterSave = async () => {
+        const response = page.waitForResponse(r => r.url().endsWith("/api/settings") && r.request().method() === "POST");
+        await page.locator("#settingsSave").click();
+        const result = await (await response).json();
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.deepEqual(result.pending, ["qwen4_profile"]);
+        await page.locator("#settingsRestart").click();
+      };
+      const expected = 65536 / Math.min(2, Number(await page.locator("#slots").inputValue()));
+      await restartAfterSave();
+      await page.waitForFunction(ctx => {
+        const s = store.state;
+        return s.state === "ready" && s.model.qwen4_profile === "throughput" && s.model.context === ctx;
+      }, expected, {timeout: 60000});
+      await page.locator("#openSettings").click();
+      await page.locator("#settings[open]").waitFor();
+      assert.equal(await page.locator("#qwen4Profile").inputValue(), "throughput");
+      await page.locator("#qwen4Profile").selectOption("coding");
+      await restartAfterSave();
+      await page.waitForFunction(() => {
+        const s = store.state;
+        return s.state === "ready" && s.model.context === 1048576 && s.model.max_seqs === 1;
+      }, null, {timeout: 60000});
+      await page.locator("#openSettings").click();
+      await page.locator("#settings[open]").waitFor();
+    } else {
+      await page.locator("#qwen4Profile").selectOption("coding");
+    }
+    assert.match(await page.locator("#connectList").innerText(), new RegExp(model));
+    await page.locator("#settingsSave").click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+  }
+  await page.locator('#stdModels [data-switch-model="gittensor"]').click();
+  await page.locator("#title").filter({hasText:"Qwen3.8 27B"}).waitFor();
 });

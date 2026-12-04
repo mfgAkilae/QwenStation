@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, clients, installer, metrics, settings, updater
+from . import __version__, clients, installer, metrics, qwen4, settings, updater
 from .config import (
     AGENT_IDS,
     MODEL_ID,
@@ -140,12 +140,16 @@ class Station:
                 parsed = metrics.parse_prometheus(body.decode("utf-8", "replace"))
                 ui_state = None
                 if any(name.startswith("q27:") for name in parsed):
+                    detail_path = "/ui/state"
+                elif self.config.qwen4_tuning:
+                    detail_path = "/slots"
+                else:
+                    detail_path = None
+                if detail_path:
                     try:
-                        ui_status, ui_body = http_get(f"{base}/ui/state", timeout=1.5, key=key)
+                        ui_status, ui_body = http_get(base + detail_path, timeout=1.5, key=key)
                         if ui_status == 200:
-                            loaded = json.loads(ui_body)
-                            if isinstance(loaded, dict):
-                                ui_state = loaded
+                            ui_state = json.loads(ui_body)
                     except (OSError, urllib.error.URLError, ValueError):
                         pass
                 live = self.tracker.update(metrics.extract(parsed, ui_state=ui_state))
@@ -228,7 +232,7 @@ class Station:
             "now": round(time.time(), 3),
             "station": {
                 "version": __version__,
-                "engine": f"q27 {Q27_VERSION}",
+                "engine": self.config.engine_label,
                 "mock": self.config.mock,
                 "close_action": self.config.close_action,
                 "mode": self.config.mode,
@@ -237,18 +241,20 @@ class Station:
                 "window_poll_age": round(time.time() - self.last_poll, 1) if self.last_poll else None,
             },
             "model": {
-                "id": MODEL_ID,
-                "title": MODEL_TITLE,
+                "id": self.config.model_id,
+                "quant": qwen4.PROFILES.get(self.config.weights, {}).get("quant"),
+                "title": qwen4.TITLE if self.config.weights in qwen4.PROFILES else MODEL_TITLE,
                 "vision": self.config.vision,
                 "weights": self.config.weights,
                 "weights_label": WEIGHT_PROFILES.get(self.config.weights, {}).get("label", self.config.weights),
-                "spec": self.config.spec,
-                "subtitle": model_subtitle(self.config.kv_cache, self.config.spec, self.config.weights)
+                "spec": self.config.effective_spec,
+                "qwen4_profile": self.config.qwen4_profile if self.config.qwen4_tuning else None,
+                "subtitle": model_subtitle(self.config.kv_cache, self.config.spec, self.config.weights, self.config.qwen4_profile)
                 + (", vision" if self.config.vision else ""),
-                "kv_cache": self.config.kv_cache,
+                "kv_cache": self.config.qwen4_tuning.kv_label if self.config.qwen4_tuning else self.config.kv_cache,
                 "context": snapshot["context"],
-                "max_seqs": self.config.slots,
-                "subagent_id": SUBAGENT_MODEL_ID,
+                "max_seqs": snapshot["max_seqs"],
+                "subagent_id": "" if self.config.weights in qwen4.PROFILES else SUBAGENT_MODEL_ID,
                 "subagent_context": snapshot["subagent_context"],
                 "subagent_fits": snapshot["subagent_fits"],
             },
@@ -258,7 +264,7 @@ class Station:
                 "network_url": settings.network_url(self.config),
                 "host": self.config.bind_host,
                 "key_hint": settings.key_hint(self.config.api_key),
-                "model": MODEL_ID,
+                "model": self.config.model_id,
             },
             "settings_pending": sorted(self.pending),
             "presets": {name: {key: values[key] for key in ("label", "context", "note")}
@@ -299,10 +305,13 @@ class Station:
             "running": self._model_busy(),
             "platform": self.setup.platform,
             "mode": self.config.mode,
-            "model": MODEL_ID,
-            "subagent_model": SUBAGENT_MODEL_ID,
+            "model": self.config.model_id,
+            "subagent_model": "" if self.config.weights in qwen4.PROFILES else SUBAGENT_MODEL_ID,
             "weights_options": [{"id": key, "label": info["label"], "short": info.get("short", info["label"]),
-                                 "bytes": int(info["bytes"]), "note": info["note"]}
+                                 "bytes": int(info["bytes"]), "quant": info.get("quant"),
+                                 "modes": {mode: {"context": tune.pool_tokens, "slots": tune.max_slots, "kv": tune.kv_label}
+                                           for mode, tune in info.get("modes", {}).items()},
+                                 "model_id": info.get("model_id", MODEL_ID), "note": info["note"]}
                                 for key, info in WEIGHT_PROFILES.items()],
             "spec_options": [{"id": key, "label": info["label"], "note": info["note"]}
                              for key, info in SPEC_PROFILES.items()],
@@ -826,7 +835,7 @@ def _running_instance(port: int) -> bool:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="Qwen-Station-q27",
-        description=f"Starts Qwen3.8 27B natively on q27 {Q27_VERSION} (Windows & Linux) and shows a live monitor.",
+        description="Serves Qwen3.8 27B or Qwen4 35B A3B on Windows and Linux with a live monitor.",
     )
     parser.add_argument("--config", help="Path to a qwen-station.json")
     parser.add_argument("--preset", choices=sorted(PRESETS))
@@ -848,7 +857,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-fit-context", action="store_false", dest="fit_context", default=None,
                         help="Do not shrink the context automatically when VRAM is tight")
     parser.add_argument("--kv-cache", choices=("nvfp4", "fp8"), dest="kv_cache",
-                        help="KV cache dtype: nvfp4 (default) or fp8")
+                        help="Qwen3.8 KV cache dtype (nvfp4 or fp8). Qwen4 uses NVFP4 keys and values.")
+    parser.add_argument("--qwen4-profile", choices=qwen4.MODES,
+                        help="Qwen4 runtime profile: coding (native 1M window) or throughput")
     parser.add_argument("--slots", type=int, dest="slots",
                         help="Concurrent request slots (1..8, default 1)")
     parser.add_argument("--main-first", action=argparse.BooleanOptionalAction, default=None,
@@ -884,7 +895,7 @@ def main(argv: list[str] | None = None) -> int:
         from . import mock
         return mock.serve(args.mock_server, args.mock_speed, args.mock_context)
     if args.version:
-        _message_box(f"Qwen Station q27 {__version__} (engine q27 {Q27_VERSION})", icon=0x40)
+        _message_box(f"Qwen Station q27 {__version__} (q27 {Q27_VERSION}, {qwen4.ENGINE})", icon=0x40)
         return 0
     logging.basicConfig(filename=str(data_dir() / "station.log"), level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
@@ -892,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
         overrides = {
             key: getattr(args, key)
             for key in (
-                "preset", "weights", "spec", "lan", "api_host", "station_port", "api_port",
+                "preset", "weights", "qwen4_profile", "spec", "lan", "api_host", "station_port", "api_port",
                 "autostart", "open_window", "close_action", "mock", "extra_args", "model_base",
                 "extra_env", "fit_context", "vision", "slots", "main_first", "subagent_context",
                 "kv_cache", "register_clients", "agents",
@@ -921,7 +932,7 @@ def main(argv: list[str] | None = None) -> int:
             supervisor.refresh_clients(write=False)
             report = {
                 "mode": config.mode,
-                "engine": f"q27 {Q27_VERSION}",
+                "engine": config.engine_label,
                 "prefix": config.prefix,
                 "setup": station.setup.check(),
                 "preflight": checks,

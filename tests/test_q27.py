@@ -674,7 +674,7 @@ class SpecializedModelsTests(unittest.TestCase):
             sup.generation = 1
             sup.log = mock.MagicMock()
             sup.snapshot.return_value = {
-                "state": "ready", "detail": "", "preset": "262k", "context": 262144,
+                "state": "ready", "detail": "", "preset": "262k", "context": 262144, "max_seqs": 1,
                 "subagent_context": 0, "subagent_fits": True, "started_at": 0.0, "ready_at": 1.0,
                 "external": False, "warning": "", "error": "", "preflight": [], "gpu_processes": [],
                 "facts": {}, "clients": {},
@@ -727,16 +727,16 @@ class SpecializedModelsTests(unittest.TestCase):
 
             # state_json().models reports installed + active accurately.
             models = {m["id"]: m for m in station.state_json()["models"]}
-            self.assertEqual(len(models), 6)
+            self.assertEqual(set(models), set(WEIGHT_PROFILES))
             self.assertTrue(models["huihui"]["installed"])
             self.assertTrue(models["huihui"]["active"])
             self.assertFalse(models["aeon"]["installed"])
 
-            # settings_json().weights_options exposes all 6 models with bytes + short so Settings dropdown stays valid.
+            # Every model in the dashboard also appears in Settings.
             sjson = station.settings_json()
             self.assertEqual(sjson["values"]["weights"], "huihui")
             opts = {o["id"]: o for o in sjson["weights_options"]}
-            self.assertEqual(set(opts), {"gittensor", "gdnfp4", "whitehat", "huihui", "fleetml", "aeon"})
+            self.assertEqual(set(opts), set(models))
             self.assertGreater(opts["huihui"]["bytes"], 10_000_000_000)
             self.assertEqual(opts["huihui"]["short"], "Huihui Abliterated")
 

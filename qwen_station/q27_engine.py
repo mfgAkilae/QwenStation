@@ -13,6 +13,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from . import qwen4
+
 Q27_VERSION = "0.8.1"
 ENGINE_VERSION = f"q27-{Q27_VERSION}"
 
@@ -21,6 +23,7 @@ Q27_WIN_SHA256 = "86da65cd3d880735efaa99567fe7902a40d3d41a68e860c0f0dd2e07ed9c0d
 Q27_WIN_ARCHIVE = "q27-windows-x64.zip"
 
 WEIGHT_PROFILES = {
+    **qwen4.PROFILES,
     "gittensor": {
         "label": "Gittensor NVFP4",
         "short": "NVFP4",
@@ -311,9 +314,16 @@ def download_repo(
     log: Callable[[str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     retries: int = 5,
+    include: dict[str, int] | None = None,
 ) -> None:
     """Resumable, SHA256-checked download of a pinned Hugging Face revision using stdlib HTTP only."""
     files = list_repo_files(repo, rev)
+    if include is not None:
+        files = [item for item in files if item["path"] in include]
+        if {item["path"]: item["size"] for item in files} != include:
+            raise RuntimeError(f"Incomplete file manifest for {repo}@{rev}")
+        if any(len(item["sha256"]) != 64 for item in files):
+            raise RuntimeError(f"Missing SHA256 in {repo}@{rev}")
     if not files:
         raise RuntimeError(f"No downloadable files found in {repo}@{rev}")
     target.mkdir(parents=True, exist_ok=True)
@@ -351,6 +361,14 @@ def download_repo(
             if cancelled and cancelled():
                 raise InterruptedError("Download cancelled")
             existing = part.stat().st_size if part.is_file() else 0
+            if existing == expected_size and expected_sha and existing:
+                if _sha256_file(part) == expected_sha:
+                    os.replace(part, dest)
+                    if progress:
+                        progress(current_done(), total_bytes)
+                    break
+                part.unlink()
+                existing = 0
             if existing > expected_size > 0:
                 part.unlink(missing_ok=True)
                 existing = 0

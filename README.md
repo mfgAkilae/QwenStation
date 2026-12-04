@@ -3,7 +3,7 @@
 Run **Qwen4 35B A3B** or **Qwen3.8 27B** on a single **RTX 5090**. Qwen Station starts the matching native
 engine on Windows or Linux. Qwen4 uses llama.cpp and Qwen3.8 uses [q27](https://github.com/mkyt/qwen3-27b-5090).
 
-> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.10`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
+> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.11`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
 
 ## Features
 
@@ -12,7 +12,9 @@ engine on Windows or Linux. Qwen4 uses llama.cpp and Qwen3.8 uses [q27](https://
 Open **Models** and select a quantization. All four default to **Coding**, which dedicates the native
 **1,048,576-token context** to a single request. A 32,768-token output budget leaves up to 1,015,808
 tokens for the formatted conversation, including system instructions, tool definitions and chat markers.
-Requests from other agents queue while that slot is in use. Cold prefills near the limit take several
+On hosts with spare system RAM, select **Settings → Qwen4 context profile → Coding in system RAM**
+to load the n-gram embedding table and CPU expert weights into host memory at startup. The active NVFP4 KV cache
+stays on the GPU. Requests from other agents queue while that slot is in use. Cold prefills near the limit take several
 minutes on this hardware. Use streaming for interactive clients and allow long first-token timeouts.
 The server sends SSE keepalives during prefill. Reusing the same conversation prefix reduces wait time.
 OpenCode registration allows queued requests to wait up to six hours for response headers and preserves an explicitly configured header timeout.
@@ -30,14 +32,14 @@ Setup downloads the selected GGUFs on demand. Q4/Q6/Q8 share the vision projecto
 The NVFP4 conversion preserves all 120 calibrated NVFP4 expert tensors and their scales from RadixArk.
 It includes its own vision projector, an embedded MTP head and a separate FP8 n-gram table.
 [Original NVFP4 checkpoint](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) · [Pinned NVFP4 GGUF](https://huggingface.co/noctem-alveare/Qwen4-35B-A3B-NVFP4-GGUF/tree/7be71327d21bf4fbcf41d3dd3f917768d56d7565)
-Use a local SSD and an NVIDIA driver with CUDA 13.5 support. The runtime memory-maps the n-gram
+Use a local SSD and an NVIDIA driver with CUDA 13.5 support. The default Coding profile memory-maps the n-gram
 embedding table from SSD so the OS can cache active pages in RAM. Coding keeps selected expert layers in RAM. When free VRAM falls, it moves more experts to the CPU to preserve the full context. [Pinned GGUF files](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/tree/139730111990ae9f6dee8c4660d15a3b7a127c95) · [Qwen Station CUDA runtime](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.10)
 
 Chat, tools and images use the configured OpenAI-compatible endpoint. Vision follows the Station setting.
 **Settings → Qwen4 context profile** also offers **Throughput** for shorter requests. With one slot it
 offers 131,072 tokens on Q4/NVFP4 and 65,536 on Q6/Q8. Two slots each receive half. Throughput supports MTP.
-Both profiles store keys and values in NVFP4 on the GPU, including the MTP draft cache when used. At the native context limit the attention cache uses 5,760 MiB and the indexer uses another 1,440 MiB. For headless use, choose
-`--qwen4-profile coding` or `--qwen4-profile throughput`. For a headless installation, run the launcher with
+All three profiles store keys and values in NVFP4 on the GPU, including the MTP draft cache when used. At the native context limit the attention cache uses 5,760 MiB and the indexer uses another 1,440 MiB. The available CLI profiles are
+`--qwen4-profile coding`, `--qwen4-profile coding-ram` or `--qwen4-profile throughput`. For a headless installation, run the launcher with
 `--weights qwen4-q6 --setup --no-window`, substituting the desired key from the table.
 
 ### Qwen3.8 27B on q27
@@ -81,7 +83,7 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Windows
 
-1. Download `Qwen-Station-Setup-3.0.0-q27.10.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.10) and run it.
+1. Download `Qwen-Station-Setup-3.0.0-q27.11.exe` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.11) and run it.
 2. Choose the folder (default `<drive>:\QwenStation-q27`) and click **Set up** for the default Qwen3.8 profile. For a Qwen4-only installation, choose the quantization in **Models** or start the installer with `--weights qwen4-q6 --setup`.
    - The default Qwen3.8 setup unpacks the bundled native `q27 0.8.1` engine (`q27.dll` + standalone Python) into `<folder>\engine\q27\`.
    - Automatically copies existing local Gittensor NVFP4 weights if found (e.g. from Qwen Station 2.x), otherwise downloads from Hugging Face with resumable SHA256 verification.
@@ -90,12 +92,12 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Linux
 
-1. Download `Qwen-Station-3.0.0-q27.10-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.10).
+1. Download `Qwen-Station-3.0.0-q27.11-x86_64.AppImage` from the [Pre-Release page](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.11).
 2. Make it executable and start it:
 
    ```sh
-   chmod +x Qwen-Station-3.0.0-q27.10-x86_64.AppImage
-   ./Qwen-Station-3.0.0-q27.10-x86_64.AppImage
+   chmod +x Qwen-Station-3.0.0-q27.11-x86_64.AppImage
+   ./Qwen-Station-3.0.0-q27.11-x86_64.AppImage
    ```
 
    On headless servers or containers without FUSE, run once with `--appimage-extract-and-run --setup`. Add `--weights qwen4-q6` for Qwen4 Q6_K.
@@ -147,8 +149,8 @@ qwen-station-q27 --uninstall
 
 ## Building from Source
 
-- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.10.exe` + `.sha256`).
-- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.10-x86_64.AppImage` + `.sha256`).
+- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.11.exe` + `.sha256`).
+- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.11-x86_64.AppImage` + `.sha256`).
 
 ## Credits & License
 

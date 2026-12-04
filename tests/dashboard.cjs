@@ -216,6 +216,9 @@ test("Qwen4 can be selected and switched back from the model catalog", async t =
     assert.equal(await page.locator("#qwen4Profile").inputValue(), "coding");
     assert.match(await page.locator("#slotsNote").innerText(), /1,048,576 tokens per slot/);
     assert.equal(await page.locator("#slots").isVisible(), false);
+    await page.locator("#qwen4Profile").selectOption("coding-ram");
+    assert.equal(await page.locator("#slots").isVisible(), false);
+    assert.match(await page.locator("#slotsNote").innerText(), /1,048,576 tokens per slot.*system RAM/);
     await page.locator("#qwen4Profile").selectOption("throughput");
     assert.equal(await page.locator("#slots").isVisible(), true);
     assert.match(await page.locator("#slotsNote").innerText(), /Up to two concurrent requests/);
@@ -237,11 +240,20 @@ test("Qwen4 can be selected and switched back from the model catalog", async t =
       await page.locator("#openSettings").click();
       await page.locator("#settings[open]").waitFor();
       assert.equal(await page.locator("#qwen4Profile").inputValue(), "throughput");
+      await page.locator("#qwen4Profile").selectOption("coding-ram");
+      await restartAfterSave();
+      await page.waitForFunction(() => {
+        const s = store.state;
+        return s.state === "ready" && s.model.qwen4_profile === "coding-ram" && s.model.context === 1048576 && s.model.max_seqs === 1;
+      }, null, {timeout: 60000});
+      await page.locator("#openSettings").click();
+      await page.locator("#settings[open]").waitFor();
+      assert.equal(await page.locator("#qwen4Profile").inputValue(), "coding-ram");
       await page.locator("#qwen4Profile").selectOption("coding");
       await restartAfterSave();
       await page.waitForFunction(() => {
         const s = store.state;
-        return s.state === "ready" && s.model.context === 1048576 && s.model.max_seqs === 1;
+        return s.state === "ready" && s.model.qwen4_profile === "coding" && s.model.context === 1048576 && s.model.max_seqs === 1;
       }, null, {timeout: 60000});
       await page.locator("#openSettings").click();
       await page.locator("#settings[open]").waitFor();

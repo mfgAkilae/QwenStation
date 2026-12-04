@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 KEY = "qwen4"
@@ -23,7 +23,7 @@ ENGINE_RELEASE = "https://github.com/mfgAkilae/QwenStation/releases/download/v3.
 NATIVE_CONTEXT = 1_048_576
 CODING_TIMEOUT_SECONDS = 21_600
 EXPERT_LAYERS = 40
-MODES = ("coding", "throughput")
+MODES = ("coding", "coding-ram", "throughput")
 BASE = "Qwen4-35B-A3B-Q4_K_M.gguf"
 MTP = "mtp-" + BASE
 VISION = "mmproj-Qwen4-35B-A3B-BF16.gguf"
@@ -75,19 +75,22 @@ NVFP4 = Source("noctem-alveare/Qwen4-35B-A3B-NVFP4-GGUF", "7be71327d21bf4fbcf41d
 
 
 def _profile(quant: str, suffix: str, head: str | None, *, coding_layers: int, expert_layer_mib: int,
-             throughput: Tuning, coding_ubatch: int = 128, source: Source = GGUF) -> dict:
+             throughput: Tuning, coding_ubatch: int = 128, source: Source = GGUF, ram_layers: int | None = None) -> dict:
     base = f"Qwen4-35B-A3B-{quant}.gguf"
     files = {name: SIZES[name] for name in (base, head, source.ple, source.vision) if name}
     coding = Tuning(pool_tokens=NATIVE_CONTEXT, max_slots=1, cpu_layers=coding_layers,
                     min_free_mib=28672, threads=12, draft_tokens=0, cpu_vision=True,
                     ubatch=coding_ubatch)
+    ram_layers = coding_layers if ram_layers is None else ram_layers
+    coding_ram = replace(coding, cpu_layers=ram_layers,
+                         min_free_mib=coding.min_free_mib + (coding_layers - ram_layers) * expert_layer_mib)
     return {
         "label": f"{TITLE} ({quant})", "short": f"{TITLE} {quant}", "category": "standard",
         "badge": "MoE", "tone": "accent", "quant": quant, "model_id": MODEL_ID + suffix,
         "repo": source.repo, "rev": source.revision,
         "dir": source.folder, "bytes": sum(files.values()), "vram_gib": coding.min_free_mib / 1024,
         "files": files, "base": base, "mtp": head, "vision": source.vision, "ple": source.ple,
-        "modes": {"coding": coding, "throughput": throughput}, "expert_layer_mib": expert_layer_mib,
+        "modes": {"coding": coding, "coding-ram": coding_ram, "throughput": throughput}, "expert_layer_mib": expert_layer_mib,
         "summary": "Qwen4 mixture of experts with 3B active parameters. Serves text, tool calls and optional images.",
         "tradeoff": f"Coding gives one request the full 1,048,576-token window. Experts from at least {coding_layers} "
                     "layers run in system RAM. The n-gram embedding table is mapped from SSD.",
@@ -102,7 +105,7 @@ PROFILES = {
                          throughput=Tuning(65536, 2, 7, 27136, threads=8, draft_tokens=1, cpu_vision=True)),
     "qwen4-q8": _profile("Q8_0", "-q8-0", Q8_MTP, coding_layers=31, coding_ubatch=2048, expert_layer_mib=816,
                          throughput=Tuning(65536, 2, 15, 26624, threads=8, draft_tokens=1, cpu_vision=True)),
-    "qwen4-nvfp4": _profile("NVFP4", "-nvfp4", None, source=NVFP4, coding_layers=17, expert_layer_mib=432,
+    "qwen4-nvfp4": _profile("NVFP4", "-nvfp4", None, source=NVFP4, coding_layers=17, ram_layers=14, expert_layer_mib=432,
                             coding_ubatch=2048, throughput=Tuning(131072, 2, 0, 26624, threads=0,
                                                                draft_tokens=2, cpu_vision=True)),
 }
@@ -136,7 +139,7 @@ def executable(prefix: Path) -> Path:
 def expert_placement(config, free_mib: int | None) -> tuple[int, int]:
     """CPU expert layers and minimum free VRAM. Keep the native window as other GPU users grow."""
     tuning = config.qwen4_tuning
-    if config.qwen4_profile != "coding":
+    if config.qwen4_profile == "throughput":
         return tuning.cpu_layers, tuning.min_free_mib
     layer_mib = PROFILES[config.weights]["expert_layer_mib"]
     # For mixed Q4_K_M tensors use the smallest layer, so additional offload frees enough VRAM.
@@ -149,6 +152,7 @@ def expert_placement(config, free_mib: int | None) -> tuple[int, int]:
 def command(config, folder: Path, context: int, free_mib: int | None = None) -> list[str]:
     profile = PROFILES[config.weights]
     tuning = profile["modes"][config.qwen4_profile]
+    ram = config.qwen4_profile == "coding-ram"
     args = [
         str(executable(Path(config.prefix or config.engine_location))),
         "--model", str(folder / profile["base"]), "--alias", config.model_id,
@@ -156,11 +160,15 @@ def command(config, folder: Path, context: int, free_mib: int | None = None) -> 
         "--device", "CUDA0", "--gpu-layers", "all", "--flash-attn", "on",
         "--ctx-size", str(context * config.active_slots), "--parallel", str(config.active_slots),
         "--no-kv-unified", "--cache-type-k", tuning.cache_k, "--cache-type-v", tuning.cache_v,
-        "--lazy-mode", "on", "--metrics", "--jinja",
+        "--lazy-mode", "off" if ram else "on", "--metrics", "--jinja",
         "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0",
     ]
     if profile["ple"]:
-        args += ["--ple", str(folder / profile["ple"]), "--load-mode", "mmap", "-ot", "per_layer_token_embd=CPU"]
+        args += ["--ple", str(folder / profile["ple"])]
+    if ram or profile["ple"]:
+        args += ["--load-mode", "none" if ram else "mmap", "-ot", "per_layer_token_embd=CPU"]
+    if ram:
+        args += ["--cache-ram", "24576"]
     if tuning.ubatch:
         args += ["--no-context-shift", "--ubatch-size", str(tuning.ubatch), "--ctx-checkpoints", "8",
                  "--timeout", str(CODING_TIMEOUT_SECONDS)]

@@ -859,7 +859,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--kv-cache", choices=("nvfp4", "fp8"), dest="kv_cache",
                         help="Qwen3.8 KV cache dtype (nvfp4 or fp8). Qwen4 uses NVFP4 keys and values.")
     parser.add_argument("--qwen4-profile", choices=qwen4.MODES,
-                        help="Qwen4 runtime profile: coding (native 1M window) or throughput")
+                        help="Qwen4 runtime profile: coding, coding-ram (native 1M window with host-resident weights), or throughput")
     parser.add_argument("--slots", type=int, dest="slots",
                         help="Concurrent request slots (1..8, default 1)")
     parser.add_argument("--main-first", action=argparse.BooleanOptionalAction, default=None,

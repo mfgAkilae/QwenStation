@@ -70,6 +70,23 @@ class Qwen4Tests(unittest.TestCase):
             self.assertGreater(minimum, 0)
             self.assertEqual(qwen4.expert_placement(config, None)[0], tuning.cpu_layers)
 
+    def test_ram_coding_keeps_host_weights_and_full_nvfp4_gpu_cache(self):
+        for key, profile in qwen4.PROFILES.items():
+            config = Config(prefix="station", weights=key, slots=8, qwen4_profile="coding-ram")
+            config.validate()
+            launcher = Q27Launcher(config)
+            tuning = config.qwen4_tuning
+            launcher.card = {"mem_free": tuning.min_free_mib - 1}
+            args = launcher.command(Supervisor(config, launcher=launcher).effective_preset())
+            for flag, value in (("--device", "CUDA0"), ("--ctx-size", "1048576"), ("--parallel", "1"),
+                                ("--cache-type-k", "nvfp4"), ("--cache-type-v", "nvfp4"),
+                                ("--load-mode", "none"), ("--lazy-mode", "off"), ("--cache-ram", "24576"),
+                                ("-ot", "per_layer_token_embd=CPU"), ("--n-cpu-moe", str(tuning.cpu_layers + 1))):
+                self.assertEqual(args[args.index(flag) + 1], value, key)
+            self.assertEqual("--ple" in args, bool(profile["ple"]))
+            self.assertNotIn("--no-kv-offload", args)
+            self.assertEqual(config.effective_spec, "none")
+
     def test_adopted_server_reports_its_actual_context_to_clients(self):
         config = Config(prefix="station", weights="qwen4-q6", register_clients=False)
         server = Supervisor(config, launcher=Q27Launcher(config))

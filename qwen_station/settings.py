@@ -209,7 +209,7 @@ def validate(config: Config, current: dict, changes: dict, addresses: list[dict]
     if merged["weights"] not in WEIGHT_PROFILES:
         return {}, f"Choose one of: {', '.join(WEIGHT_PROFILES)}.", "weights"
     if merged["qwen4_profile"] not in qwen4.MODES:
-        return {}, "Choose Coding or Throughput.", "qwen4_profile"
+        return {}, "Choose Coding, Coding in system RAM or Throughput.", "qwen4_profile"
     if merged["spec"] not in SPEC_PROFILES:
         return {}, "Choose DSpine, DFlash2 or Off.", "spec"
     if not 1 <= merged["slots"] <= MAX_SLOTS:

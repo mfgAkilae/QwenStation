@@ -70,6 +70,33 @@ python tools/bench_context.py --model qwen4-35b-a3b --input-tokens 1015500 --see
 
 Use the selected quantization’s model ID and seed to reproduce another row. Add `--file-path` to include the path in the follow-up prompt.
 
+### Coding in system RAM
+
+Select **Coding in system RAM** in Settings or pass `--qwen4-profile coding-ram`. This profile keeps the native 1,048,576-token window, one slot, NVFP4 attention keys and values, NVFP4 indexer keys, and the same weights. The initial read still comes from the model files. The server loads the entire n-gram embedding table and CPU expert weights into host memory at startup using `--load-mode none --lazy-mode off`. For NVFP4, the driver reported a 25.48 GiB CUDA host model buffer with 14 CPU expert layers. The active main and indexer KV buffers occupy 7.03 GiB on the 5090. The host prompt cache can grow to 24 GiB when switching between conversations. Allow room for the runtime, the operating system and other applications in addition to the model buffers.
+
+The Windows benchmark used a Ryzen 9 9950X3D, a single 32 GiB RTX 5090 and 248 GiB system RAM. `tools/bench_context.py --input-tokens 1015500 --seed 89` produced 1,015,516 formatted input tokens and reserved 32,768 output tokens. The cold request retrieved exact revision IDs at 7%, 51% and 93% of the input. The follow-up copied a Python function from 34% of the input, verified by comparing syntax trees. These timings start when the client sends the request to a ready server.
+
+| NVFP4 profile | CPU expert layers | Server startup | Cold request | Prefill | Decode near 1M | Same-slot follow-up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Coding | 17 | 7.6 s | 355.41 s | 2,874 tok/s | 26.1 tok/s | 2.91 s |
+| Coding in system RAM | 14 | 12.7 s | 264.47 s | 3,871 tok/s | 26.2 tok/s | 3.27 s |
+
+The RAM profile saved 90.94 seconds (25.6%) on the cold request. Both follow-ups reused 1,015,564 tokens. The weights had already been read during earlier benchmarks, so startup timings include the effect of the OS file cache. The GPU held the active KV cache in both cases.
+
+For Q6_K (seed 57), the RAM profile completed a 1,015,512-token request in 401.31 s versus 579.00 s in the preceding release run. Both retrieved the three IDs and returned the adjacent function on the follow-up. For Q8_0 (seed 73), both checks passed at 1,015,417 input tokens, with 520.42 s in RAM versus 865.62 s in the previous release. These are separate runs of the corresponding seed and quantization. The measured CUDA host model buffers were 35.42 GiB for Q6_K and 45.47 GiB for Q8_0.
+
+In a separate 32,757-token test, moving the active KV buffers to system RAM with the same 14 CPU expert layers reduced decode from 71.4 to 4.6 tok/s. The request took 22.42 seconds with host KV and 6.12 seconds with GPU KV. Both returned the three revision IDs and the exact follow-up function.
+
+With a different 4,836-token conversation in the same slot between the cold request and the follow-up, the host prompt cache preserved 1,015,564 tokens in 7.10 GiB. Switching away spent 1.95 seconds on the cache update. Returning to the original conversation took 4.89 seconds including the restore and the correct Python response. This cache lives in the running server process.
+
+A separate 103,527-token repository edit benchmark changed a file near the start of the input. Appending a unified diff to the conversation and asking for the revised value took 0.67 seconds (103,528 cached tokens). Sending the edited snapshot as a new prefix took 27.52 seconds (13 cached tokens). Both returned the updated value.
+
+### Experimental QSA row lists
+
+A separate Windows build ported [the upstream QSA row-list change](https://github.com/ggml-org/llama.cpp/pull/33007) to the same b12977 CUDA runtime and NVFP4 kernels. At a microbatch of 2,048, the CUDA compute buffer fell from 7,695 to 3,579 MiB. This left room for eight more expert layers on the GPU. With six CPU expert layers, the build passed all 57 TOP_K_ROWS and 68 NVFP4 CUDA operator comparisons.
+
+On the same single RTX 5090 and seed 89, the native 1,048,576-token window held 1,015,516 formatted input tokens. The cold request took 210.59 s, prefill reached 4,845 tok/s, and decode reached 70.7 tok/s. All three identifiers and the follow-up function matched. The follow-up took 1.42 s with 1,015,569 cached tokens. At 32,757 input tokens this configuration reached 8,592 tok/s prefill and 101.1 tok/s decode. The release packages use the regular b12977 runtime from the preceding section.
+
 ### Throughput profile
 
 The table shows

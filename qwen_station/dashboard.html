@@ -608,6 +608,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
           <label for="qwen4Profile">Qwen4 context profile</label>
           <select id="qwen4Profile">
             <option value="coding">Coding (1,048,576 tokens)</option>
+            <option value="coding-ram">Coding in system RAM (1,048,576 tokens)</option>
             <option value="throughput">Throughput (up to two concurrent requests)</option>
           </select>
           <p class="err" hidden></p>
@@ -1933,13 +1934,14 @@ function updateSettings() {
   const slotsNote = $("slotsNote");
   slotsNote.dataset.original ??= slotsNote.textContent;
   const tuning = wtOpt?.modes?.[$("qwen4Profile").value];
-  const coding = q4 && $("qwen4Profile").value === "coding";
+  const coding = q4 && tuning?.slots === 1;
   $("qwen4Profile").closest(".s-field").hidden = !q4;
   $("slots").closest(".s-field").hidden = coding;
   $("spec").closest(".s-field").hidden = coding;
   slotsNote.textContent = tuning
     ? (coding ? "One coding request" : "Up to two concurrent requests") + " · "
       + nf0.format(tuning.context / Math.min(tuning.slots, Math.max(1, slotsNum))) + " tokens per slot"
+      + ($("qwen4Profile").value === "coding-ram" ? " · Embeddings and CPU experts stay in system RAM" : "")
     : slotsNote.dataset.original;
   for (const id of ["kvCache", "precisionBoost", "mainFirst", "fitContext", "extraEnv", "extraArgs", "subagentContext"]) {
     const field = $(id).closest(".s-field, .s-row, .adv-toggle");

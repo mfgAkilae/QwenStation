@@ -157,7 +157,7 @@ class StationTests(unittest.TestCase):
         self.assertNotIn(b"__STATION_TOKEN__", body)
         self.assertEqual(json.loads(request(station, "/api/ping", token=False)[1])["app"], APP_PING_ID)
         self.assertEqual(request(station, "/api/quit", "POST", {})[0], 200)
-        self.assertTrue(station.quit_event.is_set())
+        self.assertTrue(station.quit_event.wait(timeout=2))
 
     def test_window_close_detection(self):
         station = self.make()

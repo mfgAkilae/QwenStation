@@ -188,7 +188,34 @@ def extract_q27(samples, ui_state: dict | None = None) -> dict:
     return snapshot
 
 
-def _slot_kv_pool(slots, used_field: str) -> dict | None:
+def _active_slots(slots, basalt: bool) -> list[dict]:
+    rows = []
+    for index, slot in enumerate(slots if isinstance(slots, list) else ()):
+        if not isinstance(slot, dict) or not slot.get("is_processing"):
+            continue
+        if basalt:
+            out = slot.get("generated") or 0
+            phase = "decode" if slot.get("state") == "decoding" else "prefill"
+            prompt = slot.get("prompt_tokens") or 0
+            cached = slot.get("reused") or 0
+            fed = slot.get("prefill_done") or 0
+            limit = slot.get("max_tokens") or 0
+        else:
+            token = next(iter(slot.get("next_token") or [{}]))
+            out = token.get("n_decoded") or 0
+            phase = "decode" if out else "prefill"
+            cached = slot.get("n_prompt_tokens_cache") or 0
+            fed = cached + (slot.get("n_prompt_tokens_processed") or 0)
+            prompt = max(fed, (slot.get("n_prompt_tokens") or 0) - out)
+            limit = (slot.get("params") or {}).get("n_predict") or 0
+        rows.append({"rid": f"Slot {int(slot.get('id', index)) + 1}", "role": "agent", "phase": phase,
+                     "state": "parked" if slot.get("state") == "preempted" else "running",
+                     "prompt": prompt, "cached": cached, "fed": fed, "out": out, "max_new": max(0, limit),
+                     "ttft": slot.get("ttft_s"), "tok_s": slot.get("tok_s"), "age": None})
+    return rows
+
+
+def _slot_kv_pool(slots, used_field: str, shared_capacity: int | None = None) -> dict | None:
     """Count occupied tokens across API slots, including the prefix retained by idle slots."""
     if not isinstance(slots, list):
         return None
@@ -203,21 +230,25 @@ def _slot_kv_pool(slots, used_field: str) -> dict | None:
             active += used
         else:
             cached += used
+    if shared_capacity is not None:
+        capacity = min(capacity, shared_capacity)
     if not capacity:
         return None
+    active = min(active, capacity)
+    cached = min(cached, capacity - active)
     return {"pool_tokens": capacity, "active_tokens": active, "cache_tokens": cached,
             "free_tokens": capacity - active - cached, "active_pct": active / capacity,
             "cache_pct": cached / capacity}
 
 
-def extract(samples, ui_state: dict | list | None = None) -> dict:
+def extract(samples, ui_state: dict | list | None = None, shared_capacity: int | None = None) -> dict:
     """Flatten q27 or vLLM metric families this tool uses. Missing families become 0."""
     if any(name.startswith("q27:") for name in samples):
         return extract_q27(samples, ui_state=ui_state)
 
     llama = any(name.startswith("llamacpp:") for name in samples)
     basalt = "basalt_generation_tokens_total" in samples
-    pool = _slot_kv_pool(ui_state, "ctx_used" if basalt else "n_prompt_tokens") if llama or basalt else None
+    pool = _slot_kv_pool(ui_state, "ctx_used" if basalt else "n_prompt_tokens", shared_capacity) if llama or basalt else None
     if llama:
         # Both engines expose cumulative counters. Convert names once for the shared tracker.
         names = {
@@ -275,6 +306,7 @@ def extract(samples, ui_state: dict | list | None = None) -> dict:
     prefill = max(0.0, prompt - (cached or 0.0)) if basalt else (prompt if llama else 0.0)
     return {
         "engine": "Basalt" if basalt else ("llama.cpp" if llama else "vllm"),
+        "seqs": _active_slots(ui_state, basalt) if llama or basalt else [],
         "live_decode_tps": live_decode, "live_prefill_tps": live_prefill,
         "running": number("vllm:num_requests_running"),
         "waiting": number("vllm:num_requests_waiting"),

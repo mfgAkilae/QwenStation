@@ -596,7 +596,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
         </button>
         <button class="prof" id="presetMulti" data-profile="multi" type="button" aria-pressed="false">
           <b>Multi-Agent</b>
-          <span>2 slots · Main first · Subagent model</span>
+          <span id="multiSummary">2 slots · Main first · Subagent model</span>
         </button>
       </div>
     </section>
@@ -609,6 +609,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
           <select id="qwen4Profile">
             <option value="coding">Coding (1,048,576 tokens)</option>
             <option value="coding-ram">Coding in system RAM (1,048,576 tokens)</option>
+            <option value="coding-agents">Coding with agent slots (shared 1,048,576 tokens)</option>
             <option value="throughput">Throughput (up to two concurrent requests)</option>
           </select>
           <p class="err" hidden></p>
@@ -1288,20 +1289,20 @@ function renderLiveSlots(s) {
     return;
   }
   box.innerHTML = seqs.map((q) => {
-    const role = q.role === "subagent" ? "subagent" : "main";
+    const role = ["agent", "subagent"].includes(q.role) ? q.role : "main";
     const isWait = q.state === "waiting" || q.state === "parked";
     const phaseLabel = isWait ? q.state : q.phase;
     const phaseCls = isWait ? "warn" : q.phase === "decode" ? "decode" : "prefill";
     const prompt = Math.max(1, q.prompt || 1);
-    let barCache = 0, barActive = 0, rightStat = "", subLeft = "", subRight = `${secondsText(q.age)} elapsed`;
+    let barCache = 0, barActive = 0, rightStat = "", subLeft = "", subRight = q.age == null ? "" : `${secondsText(q.age)} elapsed`;
     if (q.phase === "decode" && !isWait) {
-      const rate = q.decode_wall > 0.05 ? q.out / q.decode_wall : null;
+      const rate = q.tok_s || (q.decode_wall > 0.05 ? q.out / q.decode_wall : null);
       barCache = q.max_new > 0 ? 0 : Math.min(100, (q.cached / prompt) * 100);
       barActive = q.max_new > 0 ? Math.min(100, (q.out / q.max_new) * 100) : 100 - barCache;
       rightStat = rate != null ? `${nf0.format(rate)} tok/s` : `${nf0.format(q.out)} tok`;
       subLeft = `${nf0.format(q.out)}${q.max_new ? ` / ${nf0.format(q.max_new)}` : ""} out · ${shortK(q.prompt)} prompt`
         + (q.cached ? ` (${nf0.format((q.cached / prompt) * 100)}% cached)` : "");
-      if (q.ttft != null) subRight = `TTFT ${secondsText(q.ttft)} · ${subRight}`;
+      if (q.ttft != null) subRight = `TTFT ${secondsText(q.ttft)}${subRight ? " · " + subRight : ""}`;
     } else {
       const cached = Math.min(prompt, q.cached || 0);
       const fed = Math.min(prompt, Math.max(cached, q.fed || 0));
@@ -1312,7 +1313,7 @@ function renderLiveSlots(s) {
       subLeft = `${shortK(fed)} / ${shortK(q.prompt)} prompt` + (cached ? ` · ${shortK(cached)} cached` : "");
     }
     const badges = [
-      `<span class="pill ${role === "subagent" ? "sub" : "main"}">${role === "subagent" ? "SUB" : "MAIN"}</span>`,
+      `<span class="pill ${role === "subagent" ? "sub" : "main"}">${role === "agent" ? "AGENT" : role === "subagent" ? "SUB" : "MAIN"}</span>`,
       `<span class="pill ${phaseCls}">${esc(phaseLabel)}</span>`,
       q.preempted ? `<span class="pill warn">paused ×${q.preempted}</span>` : "",
       q.images ? `<span class="pill">${q.images} img</span>` : "",
@@ -1894,6 +1895,13 @@ function writeA4x2(envText, mode) {
 function applyProfile(name) {
   const p = PROFILES[name];
   if (!p) return;
+  const current = settingsData.weights_options?.find((o) => o.id === $("weights").value);
+  if (name === "multi" && current?.quant) {
+    $("qwen4Profile").value = "coding-agents";
+    $("slots").value = String(current.modes["coding-agents"].slots);
+    edited();
+    return;
+  }
   $("weights").value = p.weights;
   $("spec").value = p.spec;
   $("kvCache").value = p.kv_cache;
@@ -1934,14 +1942,18 @@ function updateSettings() {
   const slotsNote = $("slotsNote");
   slotsNote.dataset.original ??= slotsNote.textContent;
   const tuning = wtOpt?.modes?.[$("qwen4Profile").value];
-  const coding = q4 && tuning?.slots === 1;
+  const coding = q4 && $("qwen4Profile").value !== "throughput";
+  $("multiSummary").textContent = q4 ? "4 agent slots · shared coding context" : "2 slots · Main first · Subagent model";
+  $("slots").max = tuning?.slots || settingsData.limits.slots[1];
   $("qwen4Profile").closest(".s-field").hidden = !q4;
-  $("slots").closest(".s-field").hidden = coding;
+  $("slots").closest(".s-field").hidden = tuning?.slots === 1;
   $("spec").closest(".s-field").hidden = coding;
   slotsNote.textContent = tuning
-    ? (coding ? "One coding request" : "Up to two concurrent requests") + " · "
-      + nf0.format(tuning.context / Math.min(tuning.slots, Math.max(1, slotsNum))) + " tokens per slot"
-      + ($("qwen4Profile").value === "coding-ram" ? " · Embeddings and CPU experts stay in system RAM" : "")
+    ? (tuning.shared
+      ? nf0.format(tuning.context) + " shared tokens · each agent can use the available pool"
+      : (coding ? "One coding request" : "Up to two concurrent requests") + " · "
+        + nf0.format(Math.floor(tuning.context / Math.min(tuning.slots, Math.max(1, slotsNum)))) + " tokens per slot")
+      + (tuning.shared || $("qwen4Profile").value === "coding-ram" ? " · Embeddings and CPU experts stay in system RAM" : "")
     : slotsNote.dataset.original;
   for (const id of ["kvCache", "precisionBoost", "mainFirst", "fitContext", "extraEnv", "extraArgs", "subagentContext"]) {
     const field = $(id).closest(".s-field, .s-row, .adv-toggle");
@@ -1954,7 +1966,7 @@ function updateSettings() {
     option.hidden = q4 && option.value !== "none" && option.value !== enabledSpec;
     option.textContent = q4 && option.value !== "none" ? "Qwen4 MTP" : option.dataset.original;
   }
-  $("slots").title = q4 ? "Qwen4 uses up to two slots sharing the context pool." : "";
+  $("slots").title = q4 ? "Concurrent requests use the same Qwen4 model ID." : "";
   const several = slotsNum >= 2;
   const subOn = !q4 && several && $("mainFirst").checked;
   $("subagentContextRow").style.opacity = subOn ? "1" : ".5";
@@ -1983,7 +1995,7 @@ function updateSettings() {
     const match = $("weights").value === p.weights && $("spec").value === p.spec
       && $("kvCache").value === p.kv_cache && $("mainFirst").checked === p.main_first
       && slotsMatch && prec === p.precision;
-    btn.setAttribute("aria-pressed", String(match));
+    btn.setAttribute("aria-pressed", String(q4 && btn.dataset.profile === "multi" ? tuning?.shared && several : match));
   }
 
   // Live 1-line summary in Advanced drawer header
@@ -2153,7 +2165,12 @@ $("settingsRestart").addEventListener("click", () => {
 const edited = (event) => {
   if (!settingsData) return;
   if (event && event.target) {
-    if (event.target.id === "precisionBoost") {
+    if (event.target.id === "qwen4Profile") {
+      const current = settingsData.weights_options.find((o) => o.id === $("weights").value);
+      const profile = $("qwen4Profile").value;
+      const limit = current.modes[profile].slots;
+      if (limit > 1) $("slots").value = String(profile === "coding-agents" ? limit : Math.min(limit, Number($("slots").value) || 1));
+    } else if (event.target.id === "precisionBoost") {
       $("extraEnv").value = writeA4x2($("extraEnv").value, $("precisionBoost").value);
     } else if (event.target.id === "mainFirst" && $("mainFirst").checked && Number($("slots").value) < 2) {
       $("slots").value = "2";

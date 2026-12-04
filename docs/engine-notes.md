@@ -123,6 +123,31 @@ At 32,757 input tokens, GPU KV with MTP 8 reached 606.7 tok/s versus 278.6 tok/s
 
 In a separate agent workflow with the installed Station monitoring Basalt, a client sent a 1,015,009-token request. The model called `read_file` with the correct path. The client read the file from disk and the follow-up reproduced the function with an exact Python syntax tree. Changing `tool_choice` from `required` to `none` between turns gave zero cached tokens and a second 110.7 s prefill. Keeping the same tool schema and `tool_choice=auto` on both turns produced the correct call and the exact function again. After the initial 110.3 s prefill, the follow-up reused 1,015,027 of 1,015,078 input tokens and returned all 44 output tokens in 0.265 s.
 
+### Basalt agent runtime for Windows and Linux
+
+The [q27.13 testing release](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.13) supplies an optional Basalt runtime for each x64 platform alongside the Station applications. The archives contain the SM120a executables built for Qwen4 from Basalt commit `4dbca9ce`, server code, licenses, and the Station agent launcher. Download the [calibrated NVFP4 pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187) once. The pack occupies 45.37 GB. Host RAM holds the 20.3 GiB embedding table while the model runs.
+
+1. Download the Station application and the Basalt archive for your platform. Stop any engine using the Station API port.
+2. Extract the Basalt archive for your platform. From its top-level directory, create a Python virtual environment with `python -m venv .venv`. Activate it with `.venv\Scripts\Activate.ps1` on Windows or `source .venv/bin/activate` on Linux. Install the pinned dependencies with `python -m pip install -r requirements.txt`.
+3. Run `python start-basalt-agents.py "/path/to/Qwen4-35B-A3B-NVFP4.basalt" --slots 4`. Set `--cuda-dir` to the directory containing the CUDA 13.5 runtime libraries if needed. A configured Station installation has them under `engine/llama-b12977-nvfp4kv` inside the installation prefix. For a standalone installation, extract the matching [Windows CUDA libraries](https://github.com/ggml-org/llama.cpp/releases/download/b12977/cudart-llama-bin-win-cuda-13.5-x64.zip) or [Linux CUDA libraries](https://github.com/ggml-org/llama.cpp/releases/download/b12977/cudart-llama-b12977-bin-ubuntu-cuda-13.5-x64.tar.gz) and point `--cuda-dir` at the directory containing cuBLAS and the CUDA runtime.
+4. With Basalt running, launch the Windows installer or the Linux AppImage with `--weights qwen4-nvfp4`. On an existing Station installation, select Qwen4 NVFP4 and press Start. When the matching external model is already serving, Station can attach without a local GGUF download. The dashboard identifies four slots and shows the active requests. Point every agent at `http://127.0.0.1:8000/v1` using `qwen4-35b-a3b-nvfp4`. Stop Basalt from its terminal with Ctrl+C. To use a different concurrency limit, relaunch it with `--slots 1`, `2`, `3`, or `4`.
+
+**Context and scheduling.** In native Coding with agent slots, llama.cpp shares one unified 1,048,576-token NVFP4 KV pool across the configured slots. In Basalt each request has a 1,048,576-token limit and the runtime adjusts the aggregate KV ceiling to available memory. All four slots accept the same model ID with equal scheduling priority. Long prefills can delay active decodes. Four busy slots queue the next request. The main session and its workers share model weights.
+
+The Windows installer and Linux AppImage (Ubuntu 26.04 under WSL2) each attached to the matching Basalt runtime with an empty native model directory on one RTX 5090. Five independent requests returned their own revision IDs with four slots. The long-context Linux run used a prompt of 1,009,722 tokens. Its follow-up reused 1,009,717 cached tokens and decoded alongside three workers. Each worker produced 1,200 output tokens. The dashboard reported four active slots.
+
+The packaged native engine also returned all five request IDs with four slots active. Windows covered Q4_K_M, Q6_K, Q8_0 and NVFP4. Linux under WSL2 covered NVFP4.
+
+From the Station checkout, run `python tools/check_agent_slots.py` against the default local model API. The check sends five independent conversations, measures concurrent activity through `/slots`, and verifies each response contains its own ID. Pass `--slots` if you selected two or three slots.
+
+### Building the optional Basalt runtime
+
+Use the [pinned Basalt source](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) and its build prerequisites with CUDA 13.5. Configure CMake with `-DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120a-real -DBASALT_MODELS=qwen4exp`, then build targets `basalt basalt-bench basalt-probe basalt-vision`. Run the following in the Station checkout, replacing the platform with `windows-x64` for the Windows build.
+
+```sh
+python packaging/pack-basalt-runtime.py --root /path/to/built/basalt --platform linux-x64 --tag v0.6.2-4dbca9ce --out dist
+```
+
 ### Throughput profile
 
 The table shows

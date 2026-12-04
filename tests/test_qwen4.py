@@ -88,6 +88,45 @@ class Qwen4Tests(unittest.TestCase):
             self.assertNotIn("--no-kv-offload", args)
             self.assertEqual(config.effective_spec, "none")
 
+    def test_matching_external_qwen4_satisfies_setup_without_native_weights(self):
+        from qwen_station.app import Station
+        with tempfile.TemporaryDirectory() as folder:
+            config = Config(prefix=folder, weights="qwen4-nvfp4", register_clients=False)
+            station = Station(config)
+            cards = {"data": [{"id": config.model_id}]}
+            with patch("qwen_station.supervisor.http_get", return_value=(200, json.dumps(cards).encode())), \
+                 patch("qwen_station.setup.installer.install_needed", return_value=False):
+                self.assertEqual(station.setup.check(), "done")
+                self.assertFalse(station._external_qwen4_ready("qwen4-q8"))
+                config.weights = "qwen4-q8"
+                with patch.object(station.setup, "prerequisites", return_value=[]):
+                    self.assertEqual(station.setup.check(), "needed")
+
+    def test_agent_slots_share_one_full_context_for_every_quant(self):
+        for key in qwen4.PROFILES:
+            config = Config(prefix="station", weights=key, slots=4, qwen4_profile="coding-agents")
+            launcher = Q27Launcher(config)
+            server = Supervisor(config, launcher=launcher)
+            config.validate()
+            preset = server.effective_preset()
+            args = launcher.command(preset)
+            self.assertEqual(preset["context"], 1048576)
+            self.assertEqual(args[args.index("--ctx-size") + 1], "1048576")
+            self.assertEqual(args[args.index("--parallel") + 1], "4")
+            self.assertIn("--kv-unified", args)
+            self.assertEqual(args[args.index("--load-mode") + 1], "none")
+            self.assertEqual(config.effective_spec, "none")
+            self.assertNotIn("subagent_context", preset)
+
+    def test_agent_slot_metrics_use_engine_capacity_and_active_ids(self):
+        slots = [{"id": i, "n_ctx": 1048576, "ctx_used": 6000, "is_processing": i < 2,
+                  "state": "decoding", "generated": 11, "prompt_tokens": 5989} for i in range(4)]
+        snap = metrics.extract({"basalt_generation_tokens_total": [({}, 100)]}, slots, shared_capacity=2000000)
+        self.assertEqual(snap["kv_pool"]["pool_tokens"], 2000000)
+        self.assertEqual(snap["kv_pool"]["free_tokens"], 1976000)
+        self.assertEqual([(r["rid"], r["role"], r["out"]) for r in snap["seqs"]],
+                         [("Slot 1", "agent", 11), ("Slot 2", "agent", 11)])
+
     def test_adopted_server_reports_its_actual_context_to_clients(self):
         config = Config(prefix="station", weights="qwen4-q6", register_clients=False)
         server = Supervisor(config, launcher=Q27Launcher(config))

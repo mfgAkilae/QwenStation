@@ -23,7 +23,7 @@ ENGINE_RELEASE = "https://github.com/mfgAkilae/QwenStation/releases/download/v3.
 NATIVE_CONTEXT = 1_048_576
 CODING_TIMEOUT_SECONDS = 21_600
 EXPERT_LAYERS = 40
-MODES = ("coding", "coding-ram", "throughput")
+MODES = ("coding", "coding-ram", "coding-agents", "throughput")
 BASE = "Qwen4-35B-A3B-Q4_K_M.gguf"
 MTP = "mtp-" + BASE
 VISION = "mmproj-Qwen4-35B-A3B-BF16.gguf"
@@ -51,6 +51,11 @@ class Tuning:
     cache_k: str = "nvfp4"
     cache_v: str = "nvfp4"
     ubatch: int = 0
+
+    shared_pool: bool = False
+
+    def slot_context(self, slots: int) -> int:
+        return self.pool_tokens if self.shared_pool else self.pool_tokens // slots
 
     @property
     def kv_label(self) -> str:
@@ -90,7 +95,9 @@ def _profile(quant: str, suffix: str, head: str | None, *, coding_layers: int, e
         "repo": source.repo, "rev": source.revision,
         "dir": source.folder, "bytes": sum(files.values()), "vram_gib": coding.min_free_mib / 1024,
         "files": files, "base": base, "mtp": head, "vision": source.vision, "ple": source.ple,
-        "modes": {"coding": coding, "coding-ram": coding_ram, "throughput": throughput}, "expert_layer_mib": expert_layer_mib,
+        "modes": {"coding": coding, "coding-ram": coding_ram,
+                  "coding-agents": replace(coding_ram, max_slots=4, shared_pool=True), "throughput": throughput},
+        "expert_layer_mib": expert_layer_mib,
         "summary": "Qwen4 mixture of experts with 3B active parameters. Serves text, tool calls and optional images.",
         "tradeoff": f"Coding gives one request the full 1,048,576-token window. Experts from at least {coding_layers} "
                     "layers run in system RAM. The n-gram embedding table is mapped from SSD.",
@@ -152,14 +159,14 @@ def expert_placement(config, free_mib: int | None) -> tuple[int, int]:
 def command(config, folder: Path, context: int, free_mib: int | None = None) -> list[str]:
     profile = PROFILES[config.weights]
     tuning = profile["modes"][config.qwen4_profile]
-    ram = config.qwen4_profile == "coding-ram"
+    ram = config.qwen4_profile in ("coding-ram", "coding-agents")
     args = [
         str(executable(Path(config.prefix or config.engine_location))),
         "--model", str(folder / profile["base"]), "--alias", config.model_id,
         "--host", config.bind_host, "--port", str(config.api_port),
         "--device", "CUDA0", "--gpu-layers", "all", "--flash-attn", "on",
-        "--ctx-size", str(context * config.active_slots), "--parallel", str(config.active_slots),
-        "--no-kv-unified", "--cache-type-k", tuning.cache_k, "--cache-type-v", tuning.cache_v,
+        "--ctx-size", str(tuning.pool_tokens if tuning.shared_pool else context * config.active_slots), "--parallel", str(config.active_slots),
+        "--kv-unified" if tuning.shared_pool else "--no-kv-unified", "--cache-type-k", tuning.cache_k, "--cache-type-v", tuning.cache_v,
         "--lazy-mode", "off" if ram else "on", "--metrics", "--jinja",
         "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0",
     ]

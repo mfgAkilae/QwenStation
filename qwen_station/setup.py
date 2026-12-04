@@ -152,6 +152,7 @@ class Q27Setup:
         self.started_at: float | None = None
         self.finished_at: float | None = None
         self.on_done = lambda: None
+        self.external_model_ready = lambda weights: False
         self.labels = {key: label for key, label, _ in self.steps}
         self._steps = {key: {"status": "pending", "progress": None, "started": None, "seconds": None}
                        for key, _, _ in self.steps}
@@ -296,7 +297,7 @@ class Q27Setup:
             and q27_engine.find_q27_runtime(prefix, bundled_root=installer.installed_app_root()) is not None
         )
         models_ok = self._models_ready(prefix)
-        all_ready = engine_ok and models_ok
+        all_ready = (engine_ok and models_ok) or self.external_model_ready(self.config.weights)
         checks = [] if all_ready else self.prerequisites()
         with self._lock:
             self.checks = checks
@@ -314,7 +315,7 @@ class Q27Setup:
         return self.state
 
     def install_app_only(self) -> None:
-        """The engine and models are in place and only the app is new."""
+        """The model can be served and only the app needs installing."""
         try:
             self.log.add(f"--- App installed: {installer.install_app()}", "step")
         except OSError as exc:

@@ -219,6 +219,12 @@ test("Qwen4 can be selected and switched back from the model catalog", async t =
     await page.locator("#qwen4Profile").selectOption("coding-ram");
     assert.equal(await page.locator("#slots").isVisible(), false);
     assert.match(await page.locator("#slotsNote").innerText(), /1,048,576 tokens per slot.*system RAM/);
+    await page.locator("#presetMulti").click();
+    assert.equal(await page.locator("#weights").inputValue(), weights);
+    assert.equal(await page.locator("#qwen4Profile").inputValue(), "coding-agents");
+    assert.equal(await page.locator("#slots").inputValue(), "4");
+    assert.equal(await page.locator("#presetMulti").getAttribute("aria-pressed"), "true");
+    assert.match(await page.locator("#slotsNote").innerText(), /1,048,576 shared tokens/);
     await page.locator("#qwen4Profile").selectOption("throughput");
     assert.equal(await page.locator("#slots").isVisible(), true);
     assert.match(await page.locator("#slotsNote").innerText(), /Up to two concurrent requests/);
@@ -228,9 +234,19 @@ test("Qwen4 can be selected and switched back from the model catalog", async t =
         await page.locator("#settingsSave").click();
         const result = await (await response).json();
         assert.equal(result.ok, true, JSON.stringify(result));
-        assert.deepEqual(result.pending, ["qwen4_profile"]);
+        assert.ok(result.pending.includes("qwen4_profile"));
+        assert.ok(result.pending.every(k => ["qwen4_profile", "slots"].includes(k)));
         await page.locator("#settingsRestart").click();
       };
+      await page.locator("#presetMulti").click();
+      await restartAfterSave();
+      await page.waitForFunction(() => {
+        const s = store.state;
+        return s.state === "ready" && s.model.qwen4_profile === "coding-agents" && s.model.context === 1048576 && s.model.max_seqs === 4;
+      }, null, {timeout: 60000});
+      await page.locator("#openSettings").click();
+      await page.locator("#settings[open]").waitFor();
+      await page.locator("#qwen4Profile").selectOption("throughput");
       const expected = 65536 / Math.min(2, Number(await page.locator("#slots").inputValue()));
       await restartAfterSave();
       await page.waitForFunction(ctx => {
@@ -261,7 +277,7 @@ test("Qwen4 can be selected and switched back from the model catalog", async t =
       await page.locator("#qwen4Profile").selectOption("coding");
     }
     assert.match(await page.locator("#connectList").innerText(), new RegExp(model));
-    await page.locator("#settingsSave").click();
+    await page.locator(weights === "qwen4-q8" ? "#settingsSave" : "#settingsCancel").click();
     await page.locator("dialog").waitFor({state:"hidden"});
   }
   await page.locator('#stdModels [data-switch-model="gittensor"]').click();

@@ -480,7 +480,7 @@ class Supervisor:
 
     # ---- preflight ---------------------------------------------------------------
 
-    def probe_api(self) -> tuple[str, dict | None]:
+    def probe_api(self, model_id: str | None = None) -> tuple[str, dict | None]:
         """'free', 'ours' (this model already answers) or 'foreign' (something else owns the port)."""
         try:
             status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/v1/models", timeout=2.0,
@@ -493,7 +493,7 @@ class Supervisor:
             except (ValueError, AttributeError):
                 data = []
             cards = [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
-            main_card = next((card for card in cards if card.get("id") == self.config.model_id), None)
+            main_card = next((card for card in cards if card.get("id") == (model_id or self.config.model_id)), None)
             if main_card is not None:
                 sub_card = next((card for card in cards if card.get("id") == SUBAGENT_MODEL_ID), None)
                 if sub_card is not None and sub_card.get("max_model_len") != main_card.get("max_model_len"):
@@ -502,10 +502,13 @@ class Supervisor:
         return "foreign", None
 
     def run_preflight(self, port_state: str) -> list[dict]:
-        checks = list(self.launcher.file_checks(PRESETS[self.preset]))
-        ok, detail = self.launcher.distro_check()
-        checks.append({"id": "system", "label": getattr(self.launcher, "host_label", "System"), "ok": ok,
-                       "blocking": True, "detail": detail})
+        serving_qwen4 = port_state == "ours" and self.config.weights in qwen4.PROFILES
+        checks = []
+        if not serving_qwen4:
+            checks.extend(self.launcher.file_checks(PRESETS[self.preset]))
+            ok, detail = self.launcher.distro_check()
+            checks.append({"id": "system", "label": getattr(self.launcher, "host_label", "System"), "ok": ok,
+                           "blocking": True, "detail": detail})
         checks.append({"id": "port", "label": f"Port {self.config.api_port}", "ok": port_state != "foreign",
                        "blocking": True,
                        "detail": "free" if port_state == "free" else
@@ -514,7 +517,7 @@ class Supervisor:
         warning = ""
         fitted: tuple[int, int] | None = None
         kv_pool_est: int | None = None
-        if not self.config.mock:
+        if not self.config.mock and not serving_qwen4:
             try:
                 row = gpu.pick(gpu.query_once(), self.config.gpu_match)
                 if row and isinstance(self.launcher, Q27Launcher):
@@ -608,7 +611,7 @@ class Supervisor:
         """The preset, with context replaced when fitted to the free VRAM."""
         preset = dict(PRESETS[self.preset])
         if self.config.weights in qwen4.PROFILES:
-            configured = self.config.qwen4_tuning.pool_tokens // self.config.active_slots
+            configured = self.config.qwen4_tuning.slot_context(self.config.active_slots)
             preset["context"] = self.facts.get("max_model_len", configured) if self.external else configured
             return preset
         preset["kv_bytes"] = kv_pool_bytes(preset["context"], self.config.kv_cache)

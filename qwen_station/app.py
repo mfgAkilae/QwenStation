@@ -57,6 +57,7 @@ class Station:
         self.supervisor = supervisor or Supervisor(config)
         self.setup = make_setup(config, self.supervisor.log)
         self.setup.on_done = self._on_setup_done
+        self.setup.external_model_ready = self._external_qwen4_ready
         self.updater = updater.Updater(config, self.supervisor.log)
         self.auto_setup = False  # --setup: start a needed setup without waiting for the click
         self.setup_location = ""
@@ -153,7 +154,17 @@ class Station:
                             ui_state = json.loads(ui_body)
                     except (OSError, urllib.error.URLError, ValueError):
                         pass
-                live = self.tracker.update(metrics.extract(parsed, ui_state=ui_state))
+                capacity = None
+                if self.config.qwen4_tuning and not supervisor.external and self.config.qwen4_tuning.shared_pool:
+                    capacity = self.config.qwen4_tuning.pool_tokens
+                if supervisor.facts.get("external_engine") and supervisor.active_slots > 1:
+                    try:
+                        status, body = http_get(base + "/v1/status", timeout=1.5, key=key)
+                        if status == 200:
+                            capacity = json.loads(body).get("context", {}).get("elastic_kv_ceiling")
+                    except (OSError, ValueError):
+                        pass
+                live = self.tracker.update(metrics.extract(parsed, ui_state=ui_state, shared_capacity=capacity))
                 self.metrics_error = None
                 self._metric_failures = 0
             except (OSError, urllib.error.URLError, ValueError) as exc:
@@ -315,7 +326,7 @@ class Station:
             "subagent_model": "" if self.config.weights in qwen4.PROFILES else SUBAGENT_MODEL_ID,
             "weights_options": [{"id": key, "label": info["label"], "short": info.get("short", info["label"]),
                                  "bytes": int(info["bytes"]), "quant": info.get("quant"),
-                                 "modes": {mode: {"context": tune.pool_tokens, "slots": tune.max_slots, "kv": tune.kv_label}
+                                 "modes": {mode: {"context": tune.pool_tokens, "slots": tune.max_slots, "shared": tune.shared_pool, "kv": tune.kv_label}
                                            for mode, tune in info.get("modes", {}).items()},
                                  "model_id": info.get("model_id", MODEL_ID), "note": info["note"]}
                                 for key, info in WEIGHT_PROFILES.items()],
@@ -401,6 +412,12 @@ class Station:
             return
         self._start_or_idle()
 
+    def _external_qwen4_ready(self, weights: str) -> bool:
+        profile = qwen4.PROFILES.get(weights)
+        if not profile or (self.supervisor.state == "ready" and not self.supervisor.external):
+            return False
+        return self.supervisor.probe_api(profile["model_id"])[0] == "ours"
+
     def switch_model(self, weights_key: str) -> dict:
         """One-click model switch: downloads the checkpoint if missing, then loads it automatically."""
         if weights_key not in WEIGHT_PROFILES:
@@ -420,7 +437,7 @@ class Station:
                 threading.Thread(target=self.restart_model, name="model-switch", daemon=True).start()
                 return {"ok": True, "action": "loading", "weights": weights_key}
 
-            installed = weights_key in self.setup.installed_weights()
+            installed = weights_key in self.setup.installed_weights() or self._external_qwen4_ready(weights_key)
             if not installed:
                 disk_err = self.setup.disk_check_for_weights(weights_key)
                 if disk_err:
@@ -450,7 +467,11 @@ class Station:
                     return
                 self.apply_pending()
                 self._models_cache = (0.0, set())
-                if self.setup.check() == "needed":
+                needs_setup = self.setup.check() == "needed"
+                if needs_setup and self.setup.reason == "app":
+                    self.setup.install_app_only()
+                    needs_setup = False
+                if needs_setup:
                     with self._switch_lock:
                         self._switch_autostart = True
                     error = self.setup.start(self.setup.default_location())
@@ -865,7 +886,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--kv-cache", choices=("nvfp4", "fp8"), dest="kv_cache",
                         help="Qwen3.8 KV cache dtype (nvfp4 or fp8). Qwen4 uses NVFP4 keys and values.")
     parser.add_argument("--qwen4-profile", choices=qwen4.MODES,
-                        help="Qwen4 runtime profile: coding, coding-ram (native 1M window with host-resident weights), or throughput")
+                        help="Qwen4 runtime profile: coding, coding-ram, coding-agents (shared 1M pool), or throughput")
     parser.add_argument("--slots", type=int, dest="slots",
                         help="Concurrent request slots (1..8, default 1)")
     parser.add_argument("--main-first", action=argparse.BooleanOptionalAction, default=None,

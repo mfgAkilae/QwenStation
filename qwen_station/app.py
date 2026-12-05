@@ -214,11 +214,18 @@ class Station:
         out: list[dict] = []
         for key, info in WEIGHT_PROFILES.items():
             is_downloading = downloading_active and self.config.weights == key
+            is_qwen4 = key in qwen4.PROFILES
+            is_basalt = key == basalt.KEY
             out.append({
                 "id": key,
                 "label": info["label"],
                 "short": info.get("short", info["label"]),
                 "category": info.get("category", "standard"),
+                "family": "qwen4" if is_qwen4 else "qwen38",
+                "engine": basalt.ENGINE if is_basalt else ("llama.cpp" if is_qwen4 else f"q27 {Q27_VERSION}"),
+                "quant": info.get("quant") or ("NVFP4 + FP8" if key in ("gdnfp4", "aeon") else "NVFP4"),
+                "context_label": "1M ctx" if is_qwen4 else "262K ctx",
+                "slots_label": "Up to 4 slots" if is_qwen4 else "Up to 8 slots",
                 "badge": "Default" if key == DEFAULT_WEIGHTS else info.get("badge", ""),
                 "tone": info.get("tone", "accent"),
                 "repo": info["repo"],

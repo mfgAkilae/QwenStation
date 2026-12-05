@@ -226,6 +226,15 @@ test("specialized models area lists all 4 verified variants and switches cleanly
   const page = await dashboard(t);
   await page.locator("#modelsSection").waitFor({state:"visible"});
   assert.equal(await page.locator("#extraModels .mcard").count(), 4);
+  // Filter tabs narrow the catalog cleanly and return to all models.
+  await page.locator('#modelFilter [data-mfilter="qwen4"]').click();
+  assert.equal(await page.locator("#extraGroup").isVisible(), false);
+  assert.equal(await page.locator("#stdModels .mcard").count(), 5);
+  await page.locator('#modelFilter [data-mfilter="qwen38"]').click();
+  assert.equal(await page.locator("#extraGroup").isVisible(), true);
+  assert.equal(await page.locator("#stdModels .mcard").count(), 2);
+  await page.locator('#modelFilter [data-mfilter="all"]').click();
+  assert.equal(await page.locator("#stdModels .mcard").count(), 7);
   const whitehatBtn = page.locator('[data-model-id="whitehat"] [data-switch-model="whitehat"]');
   await whitehatBtn.click();
   await page.locator("#activeModelChip").filter({hasText:/Whitehat Cybersecurity/}).waitFor({timeout:15000});

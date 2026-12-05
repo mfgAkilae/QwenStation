@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Qwen Station q27</title>
+<title>Qwen Station</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1f26'/%3E%3Cpath d='M6 21l6-9 5 6 4-5 5 8' fill='none' stroke='%235cc8d6' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
 :root {
@@ -255,35 +255,81 @@ td.dim { color: var(--ink-3); }
 .agents-foot { margin-top: 8px; color: var(--ink-3); font-size: 11.5px; }
 .agents-foot code { font: 11.5px var(--mono); color: var(--ink-2); }
 
-/* ---- specialized models area ---- */
+/* ---- model catalog & first-launch picker ---- */
 .models-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .models-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.std-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
-.std-btn { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: border-color .12s, background .12s, color .12s; }
-.std-btn:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
-.std-btn[data-active="true"] { border-color: rgba(92, 200, 214, .48); background: var(--data-soft); color: var(--data); font-weight: 600; }
-.std-btn:disabled { opacity: .65; cursor: default; }
-.models-intro { color: var(--ink-2); font-size: 12.5px; margin-bottom: 12px; }
+.models-intro { color: var(--ink-2); font-size: 12.5px; margin-bottom: 14px; }
+.model-catalog { display: grid; gap: 16px; }
+.mgroup { display: grid; gap: 8px; }
+.mgroup + .mgroup, #extraGroup { margin-top: 16px; }
+.model-catalog .mgroup + .mgroup { margin-top: 0; }
+.mgroup-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mgroup-head h3 { font: 600 11.5px var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.mgroup-head span { font-size: 11.5px; color: var(--ink-3); }
 .model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.mcard { display: flex; flex-direction: column; gap: 8px; padding: 13px 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); transition: border-color .15s, background .15s; min-width: 0; }
-.mcard[data-active="true"] { border-color: rgba(92, 200, 214, .55); background: linear-gradient(180deg, var(--data-soft), var(--bg) 52%); }
+.mgrid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.mcard { display: flex; flex-direction: column; gap: 8px; padding: 13px 14px; border-radius: 11px; background: var(--bg); border: 1px solid var(--line); transition: border-color .15s, background .15s, box-shadow .15s, transform .15s; min-width: 0; }
+.mcard:hover { border-color: var(--line-strong); }
+.mcard[data-active="true"] { border-color: rgba(92, 200, 214, .58); background: linear-gradient(180deg, var(--data-soft), var(--bg) 56%); box-shadow: inset 0 1px 0 rgba(92, 200, 214, .22); }
 .mcard[data-downloading="true"] { border-color: var(--data); }
-.mcard-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mcard-top h3 { font: 600 14.5px var(--display); letter-spacing: .01em; color: var(--ink); }
-.mcard-state { margin-left: auto; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.mcard.mcard-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 18px; align-items: center; padding: 16px 18px; border-left: 3px solid var(--data); background: linear-gradient(135deg, var(--data-soft), var(--bg) 62%); border-color: rgba(92, 200, 214, .38); }
+.mcard.mcard-hero[data-active="true"] { border-color: rgba(92, 200, 214, .68); }
+.mcard-hero-main { display: grid; gap: 7px; min-width: 0; }
+.mcard-hero-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
+.mcard.mcard-compact { padding: 12px 13px; gap: 7px; }
+.mcard-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.mcard-top h3, .mcard-top h4 { margin: 0; font: 600 14.5px var(--display); letter-spacing: .01em; color: var(--ink); }
+.mcard.mcard-hero .mcard-top h3 { font-size: 16.5px; }
+.mcard-state { margin-left: auto; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
 .mcard-state[data-tone="good"] { color: var(--good); font-weight: 600; }
 .mcard-state[data-tone="busy"] { color: var(--data); font-weight: 600; }
-.mcard-desc { color: var(--ink-2); font-size: 12.5px; line-height: 1.48; }
+.mcard-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .75; display: none; }
+.mcard-state[data-tone="good"]::before, .mcard-state[data-tone="busy"]::before { display: inline-block; }
+.mcard-desc { color: var(--ink-2); font-size: 12.5px; line-height: 1.46; }
+.mcard.mcard-compact .mcard-desc { font-size: 12px; line-height: 1.4; }
+.mcard-specs-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.mspec { font-size: 11px; color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mcard-meta { display: grid; gap: 3px; font-size: 11.5px; color: var(--ink-3); }
 .mcard-meta code { font: 11px var(--mono); color: var(--ink-2); word-break: break-all; }
 .mcard-prog { display: grid; gap: 4px; }
 .mcard-prog .meter { margin: 0; height: 6px; }
 .mcard-prog small { font: 11.5px var(--display); font-variant-numeric: tabular-nums; color: var(--data); }
-.mcard-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mcard-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .mcard-specs { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .mcard-actions { display: flex; gap: 6px; align-items: center; }
-.models-foot { margin-top: 10px; color: var(--ink-3); font-size: 11.5px; }
+.models-empty { color: var(--ink-3); font-size: 13px; padding: 14px 0 4px; }
+.models-foot { margin-top: 12px; color: var(--ink-3); font-size: 11.5px; }
 .models-foot code { font: 11.5px var(--mono); color: var(--ink-2); }
+
+/* First-launch picker inside hero */
+.notice.notice-picker { max-width: none; width: 100%; margin: 0; display: grid; gap: 11px; }
+.picker-head p { margin-top: 4px; }
+.picker-hero { width: 100%; text-align: left; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; padding: 13px 15px; border-radius: 11px; border: 1px solid rgba(92, 200, 214, .45); border-left: 3px solid var(--data); background: linear-gradient(135deg, var(--data-soft), var(--bg) 68%); cursor: pointer; transition: border-color .14s, filter .14s, transform .14s; }
+.picker-hero:hover:not(:disabled) { border-color: var(--data); filter: brightness(1.04); }
+.picker-hero:disabled { opacity: .6; cursor: default; }
+.picker-hero-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.picker-hero-title b { font: 600 15.5px var(--display); color: var(--ink); }
+.picker-hero-desc { font-size: 12px; color: var(--ink-2); margin-top: 3px; }
+.picker-hero-cta { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 13px; border-radius: 8px; background: var(--data); color: #052028; font: 600 12.5px var(--body); white-space: nowrap; }
+@media (prefers-color-scheme: light) { .picker-hero-cta { color: #fff; } }
+.picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.picker-tile { text-align: left; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; display: grid; gap: 4px; transition: border-color .14s, background .14s; }
+.picker-tile:hover:not(:disabled) { border-color: var(--line-strong); background: var(--panel-2); }
+.picker-tile:disabled { opacity: .55; cursor: default; }
+.picker-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.picker-tile-top b { font: 600 13px var(--display); color: var(--ink); }
+.picker-tile-top span { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.picker-tile-top span[data-tone="good"] { color: var(--good); font-weight: 600; }
+.picker-tile-sub { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--ink-2); }
+details.setup-opts { border: 1px solid var(--line); border-radius: 9px; background: var(--bg); overflow: hidden; }
+details.setup-opts > summary { list-style: none; cursor: pointer; padding: 8px 12px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; user-select: none; }
+details.setup-opts > summary::-webkit-details-marker { display: none; }
+details.setup-opts > summary:hover { color: var(--ink); background: var(--panel-2); }
+details.setup-opts > summary::after { content: "▸"; font-size: 12px; color: var(--ink-3); transition: transform .15s; }
+details.setup-opts[open] > summary::after { transform: rotate(90deg); }
+details.setup-opts[open] > summary { border-bottom: 1px solid var(--line); }
+.setup-opts-body { padding: 10px 12px 12px; display: grid; gap: 10px; }
+.setup-opts-body .field { margin-top: 0; }
 
 .log-tools { display: flex; align-items: center; gap: 10px; }
 .log-tools label { color: var(--ink-2); font-size: 12px; display: flex; gap: 5px; align-items: center; cursor: pointer; }
@@ -398,13 +444,17 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
 @media (max-width: 1040px) {
   .grid, .two-col, .ops-col { grid-template-columns: 1fr; }
   .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mgrid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .readout .activity { max-width: none; margin-left: 0; text-align: left; }
 }
 @media (max-width: 860px) {
   .model-grid { grid-template-columns: 1fr; }
+  .mcard.mcard-hero, .picker-hero { grid-template-columns: 1fr; }
+  .mcard-hero-side { align-items: flex-start; flex-direction: row; justify-content: space-between; width: 100%; padding-top: 8px; border-top: 1px solid var(--line); }
 }
 @media (max-width: 680px) {
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mgrid-4, .picker-grid { grid-template-columns: 1fr; }
   .profiles, .agent-grid, .adv-grid, .adv-toggles, .s-inline { grid-template-columns: 1fr; }
   .s-row { grid-template-columns: minmax(0, 1fr); }
   .kv-legend { grid-template-columns: 1fr; }
@@ -544,10 +594,23 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
           <h2>Models</h2>
           <span class="chip accent" id="activeModelChip"></span>
         </div>
-        <div class="std-bar" id="stdModels" aria-label="Standard models"></div>
+        <div class="seg" id="modelFilter" role="group" aria-label="Filter models">
+          <button type="button" data-mfilter="all" aria-pressed="true">All</button>
+          <button type="button" data-mfilter="qwen4" aria-pressed="false">Qwen4</button>
+          <button type="button" data-mfilter="qwen38" aria-pressed="false">Qwen3.8</button>
+          <button type="button" data-mfilter="installed" aria-pressed="false">Installed</button>
+        </div>
       </div>
-      <p class="models-intro">Select a model to download its weights and start its engine.</p>
-      <div class="model-grid" id="extraModels"></div>
+      <p class="models-intro">One click downloads any missing runtime and weights, then starts the engine. Installed models switch offline.</p>
+      <div class="model-catalog" id="stdModels" aria-label="Standard models"></div>
+      <div class="mgroup" id="extraGroup">
+        <div class="mgroup-head">
+          <h3>Specialized Qwen3.8 27B variants</h3>
+          <span>q27 Native · 262K context · 4 verified builds</span>
+        </div>
+        <div class="model-grid" id="extraModels"></div>
+      </div>
+      <p class="models-empty" id="modelsEmpty" hidden>No models match this filter yet.</p>
       <p class="models-foot">All models use the configured API endpoint. Station shows the active model ID above.</p>
     </section>
 
@@ -815,7 +878,7 @@ const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
 const store = {
   state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0,
-  range: 300, chartMetric: "tps", failures: 0, quit: false, heroMode: "", rate: [],
+  range: 300, chartMetric: "tps", modelFilter: "all", failures: 0, quit: false, heroMode: "", rate: [],
 };
 
 function duration(seconds) {
@@ -1178,18 +1241,49 @@ function renderNotice(s) {
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
     const options = (s.models || []).filter(m => m.category === "standard");
-    const selection = options.map(m => modelButton(m, s, blocked)).join("");
-    html = `<h2>Choose a model to start</h2>
-      <p>Click a model to start. Station downloads any missing runtime and weights, then reuses them on later starts.</p>
-      <div class="std-bar" aria-label="Start a model">${selection}</div>
-      <details id="setupOptions"><summary>Setup options</summary>
-        ${blocked ? "" : `<ul>${needs}</ul>`}
-        <div class="field"><label for="setupLocation">Install folder</label>
-        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}></div>
-        <button class="btn" data-act="setup"${blocked ? " disabled" : ""}>Set up</button>
+    const featured = options.find(m => m.id === "qwen4-basalt") || options[0];
+    const others = options.filter(m => m !== featured);
+    const featuredGb = featured ? nf1.format(featured.bytes / 1e9) : "";
+    const featuredHtml = featured ? `<button class="picker-hero" type="button" data-switch-model="${esc(featured.id)}"${blocked ? " disabled" : ""}>
+      <div>
+        <div class="picker-hero-title">
+          <b>${esc(featured.label)}</b>
+          <span class="pill main">Default</span>
+          <span class="pill decode">${esc(featured.engine || "Basalt")}</span>
+        </div>
+        <p class="picker-hero-desc">${esc(featured.summary)}</p>
+        <div class="mcard-specs-row" style="margin-top:6px">
+          <span class="mspec">${esc(featured.context_label || "1M ctx")}</span>
+          <span class="mspec">${esc(featured.slots_label || "Up to 4 slots")}</span>
+          <span class="mspec">${featured.installed ? "Installed" : `${featuredGb} GB`}</span>
+        </div>
+      </div>
+      <span class="picker-hero-cta">${featured.installed ? "Start model" : "Install & start"}</span>
+    </button>` : "";
+    const tilesHtml = others.map(m => {
+      const gb = nf1.format(m.bytes / 1e9);
+      const st = m.installed ? `<span data-tone="good">Installed</span>` : `<span>${gb} GB</span>`;
+      return `<button class="picker-tile" type="button" data-switch-model="${esc(m.id)}"${blocked ? " disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">
+        <div class="picker-tile-top"><b>${esc(m.label)}</b>${st}</div>
+        <div class="picker-tile-sub"><span class="mspec">${esc(m.engine || "")}</span><span class="mspec">${esc(m.context_label || "")}</span></div>
+      </button>`;
+    }).join("");
+    html = `<div class="picker-head">
+        <h2>Choose a model to start</h2>
+        <p>Click any model below. Station downloads any missing runtime and weights once, then reuses them offline.</p>
+      </div>
+      ${featuredHtml}
+      <div class="picker-grid" aria-label="Other standard models">${tilesHtml}</div>
+      <details class="setup-opts" id="setupOptions"><summary>Setup options</summary>
+        <div class="setup-opts-body">
+          ${blocked ? "" : `<ul>${needs}</ul>`}
+          <div class="field"><label for="setupLocation">Install folder</label>
+          <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}></div>
+          <div><button class="btn" data-act="setup"${blocked ? " disabled" : ""}>Set up</button></div>
+        </div>
       </details>
       <p class="setup-error" id="setupStartError" role="alert" hidden></p>
-      ${blocked ? `<ul>${needs}</ul><button class="btn" data-act="setup-check">Check again</button>` : ""}`;
+      ${blocked ? `<ul>${needs}</ul><div><button class="btn" data-act="setup-check">Check again</button></div>` : ""}`;
   } else if (s.state === "preflight") html = `<h2>Checking requirements</h2><p>Installation, port and free VRAM.</p>`;
   else if (s.state === "stopping") html = `<h2>Stopping model</h2><p>Shutting down server and freeing VRAM.</p>`;
   else if (s.state === "blocked" && error) {
@@ -1208,6 +1302,7 @@ function renderNotice(s) {
       <div class="actions"><button class="btn primary" data-act="start">Start</button></div>`;
   }
   const notice = $("notice");
+  notice.classList.toggle("notice-picker", setup.state === "needed");
   if (notice.dataset.html !== html) { notice.innerHTML = html; notice.dataset.html = html; }
 }
 
@@ -1468,12 +1563,110 @@ function renderPositions(s) {
 
 const AGENT_STATE = { ok: "Configured", outdated: "Updates on start", missing: "Not installed", error: "Failed" };
 
-function modelButton(m, s, busy) {
-  const loaded = m.active && s.state === "ready";
-  const loading = m.switching || (m.active && ["starting", "preflight", "stopping"].includes(s.state));
-  const tag = loaded ? " · loaded" : m.downloading ? " · downloading…" : loading ? " · loading…"
-    : m.installed ? "" : ` · ${nf1.format(m.bytes / 1e9)} GB`;
-  return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${busy || loaded || loading || m.downloading ? "disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">${esc(m.label)}${m.badge === "Default" ? " · Default" : ""}${esc(tag)}</button>`;
+const QWEN4_COMPACT_DESC = {
+  qwen4: "Balanced 4-bit GGUF with MTP head and vision projector.",
+  "qwen4-q6": "Higher-precision 6-bit GGUF with Q8 MTP head and vision.",
+  "qwen4-q8": "Near-lossless 8-bit GGUF with Q8 MTP head and vision.",
+  "qwen4-nvfp4": "Calibrated RadixArk NVFP4 with FP8 embeddings and embedded MTP.",
+};
+
+function modelCardParts(m, ready, loading, busy) {
+  const gb = nf1.format(m.bytes / 1e9);
+  const isLoaded = m.active && ready;
+  const isLoading = m.active && loading;
+  let stateLabel = `${gb} GB`, stateTone = "";
+  if (m.downloading) { stateLabel = "Downloading…"; stateTone = "busy"; }
+  else if (m.switching) { stateLabel = "Switching…"; stateTone = "busy"; }
+  else if (isLoaded) { stateLabel = "Loaded"; stateTone = "good"; }
+  else if (isLoading) { stateLabel = "Loading…"; stateTone = "busy"; }
+  else if (m.installed) { stateLabel = "Installed"; stateTone = "good"; }
+
+  let progHtml = "";
+  if (m.downloading) {
+    const done = m.progress && m.progress[0] ? m.progress[0] : 0;
+    const total = m.progress && m.progress[1] ? m.progress[1] : m.bytes;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    progHtml = `<div class="mcard-prog"><div class="meter"><i style="width:${pct}%"></i></div><small>${pct}% · ${nf1.format(done / 1e9)} / ${nf1.format(total / 1e9)} GB</small></div>`;
+  }
+
+  let actionHtml = "";
+  if (m.downloading) {
+    actionHtml = `<button class="btn sm" type="button" data-cancel-model="1">Cancel</button>`;
+  } else if (m.switching) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Switching…</button>`;
+  } else if (isLoaded) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Loaded</button>`;
+  } else if (isLoading) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Loading…</button>`;
+  } else if (m.installed) {
+    actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busy ? "disabled" : ""}>Load model</button>`;
+  } else {
+    actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busy ? "disabled" : ""}>Download &amp; load</button>`;
+  }
+  return { gb, stateLabel, stateTone, progHtml, actionHtml };
+}
+
+function renderHeroModelCard(m, ready, loading, busy) {
+  const { gb, stateLabel, stateTone, progHtml, actionHtml } = modelCardParts(m, ready, loading, busy);
+  return `<article class="mcard mcard-hero" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
+    <div class="mcard-hero-main">
+      <div class="mcard-top">
+        <h3>${esc(m.label)}</h3>
+        ${m.badge ? `<span class="pill main">${esc(m.badge)}</span>` : ""}
+        <span class="pill decode">${esc(m.engine || "Basalt")}</span>
+      </div>
+      <p class="mcard-desc">${esc(m.summary)} ${esc(m.tradeoff)}</p>
+      <div class="mcard-specs-row">
+        <span class="mspec">${esc(m.context_label || "1M ctx")}</span>
+        <span class="mspec">${esc(m.slots_label || "Up to 4 slots")}</span>
+        <span class="mspec">NVFP4 KV · MTP 8</span>
+        <span class="mspec">${gb} GB disk</span>
+      </div>
+      ${progHtml}
+    </div>
+    <div class="mcard-hero-side">
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
+}
+
+function renderCompactQwen4Card(m, ready, loading, busy) {
+  const { gb, stateLabel, stateTone, progHtml, actionHtml } = modelCardParts(m, ready, loading, busy);
+  const desc = QWEN4_COMPACT_DESC[m.id] || m.summary;
+  return `<article class="mcard mcard-compact" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
+    <div class="mcard-top">
+      <h4>${esc(m.quant || m.short)}</h4>
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
+    </div>
+    <p class="mcard-desc">${esc(desc)}</p>
+    ${progHtml}
+    <div class="mcard-foot">
+      <span class="mcard-specs">${gb} GB · ${esc(m.context_label || "1M ctx")}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
+}
+
+function renderStandardModelCard(m, ready, loading, busy, toneClass, showRepo) {
+  const { gb, stateLabel, stateTone, progHtml, actionHtml } = modelCardParts(m, ready, loading, busy);
+  return `<article class="mcard" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
+    <div class="mcard-top">
+      <h3>${esc(m.label)}</h3>
+      ${m.badge ? `<span class="pill ${toneClass[m.tone] || "main"}">${esc(m.badge)}</span>` : ""}
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
+    </div>
+    <p class="mcard-desc">${esc(m.summary)}</p>
+    <div class="mcard-meta">
+      <span>${esc(m.tradeoff)}</span>
+      ${showRepo ? `<code>${esc(m.repo)}</code>` : ""}
+    </div>
+    ${progHtml}
+    <div class="mcard-foot">
+      <span class="mcard-specs">${gb} GB · ${nf1.format(m.vram_gib)} GiB VRAM · ${esc(m.context_label || "262K ctx")}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
 }
 
 function renderModels(s) {
@@ -1485,76 +1678,80 @@ function renderModels(s) {
   const loading = ["starting", "preflight", "stopping"].includes(s.state);
   const busyDownload = !!(s.setup && s.setup.state === "running");
   const busySwitch = ["preflight", "stopping"].includes(s.state) || models.some((m) => m.switching);
+  const busy = busyDownload || busySwitch;
   const active = models.find((m) => m.active);
   $("activeModelChip").textContent = active ? `Active: ${active.label}` : "";
+
+  const filter = store.modelFilter || "all";
+  const counts = {
+    all: models.length,
+    qwen4: models.filter((m) => (m.family || (m.id.startsWith("qwen4") ? "qwen4" : "qwen38")) === "qwen4").length,
+    qwen38: models.filter((m) => (m.family || (m.id.startsWith("qwen4") ? "qwen4" : "qwen38")) === "qwen38").length,
+    installed: models.filter((m) => m.installed).length,
+  };
+  const labels = { all: `All (${counts.all})`, qwen4: `Qwen4 (${counts.qwen4})`, qwen38: `Qwen3.8 (${counts.qwen38})`, installed: `Installed (${counts.installed})` };
+  for (const btn of $("modelFilter").querySelectorAll("[data-mfilter]")) {
+    const k = btn.dataset.mfilter;
+    btn.textContent = labels[k];
+    btn.setAttribute("aria-pressed", String(k === filter));
+  }
 
   const sig = JSON.stringify({
     state: s.state,
     setup: s.setup && s.setup.state,
+    filter,
     models: models.map((m) => [m.id, m.installed, m.active, m.switching, m.downloading, m.progress]),
   });
   const extraBox = $("extraModels");
   if (extraBox.dataset.sig === sig) return;
   extraBox.dataset.sig = sig;
 
-  const std = models.filter((m) => m.category === "standard");
-  $("stdModels").hidden = s.setup?.state === "needed";
-  $("stdModels").innerHTML = std.map(m => modelButton(m, s, busySwitch || busyDownload)).join("");
+  const matches = (m) => {
+    const fam = m.family || (m.id.startsWith("qwen4") ? "qwen4" : "qwen38");
+    if (filter === "qwen4") return fam === "qwen4";
+    if (filter === "qwen38") return fam === "qwen38";
+    if (filter === "installed") return !!m.installed;
+    return true;
+  };
 
   const toneClass = { warn: "warn", accent: "main", sub: "sub", good: "decode" };
-  const extras = models.filter((m) => m.category === "extra");
-  extraBox.innerHTML = extras.map((m) => {
-    const gb = nf1.format(m.bytes / 1e9);
-    const isLoaded = m.active && ready;
-    const isLoading = m.active && loading;
-    let stateLabel = `${gb} GB download`, stateTone = "";
-    if (m.downloading) { stateLabel = "Downloading…"; stateTone = "busy"; }
-    else if (m.switching) { stateLabel = "Switching…"; stateTone = "busy"; }
-    else if (isLoaded) { stateLabel = "Loaded"; stateTone = "good"; }
-    else if (isLoading) { stateLabel = "Loading…"; stateTone = "busy"; }
-    else if (m.installed) { stateLabel = "Installed"; stateTone = "good"; }
+  const std = models.filter((m) => m.category === "standard" && matches(m));
+  const basaltModel = std.find((m) => m.id === "qwen4-basalt");
+  const qwen4Gguf = std.filter((m) => m.id !== "qwen4-basalt" && (m.family === "qwen4" || m.id.startsWith("qwen4")));
+  const qwen38Std = std.filter((m) => m.id !== "qwen4-basalt" && !(m.family === "qwen4" || m.id.startsWith("qwen4")));
 
-    let progHtml = "";
-    if (m.downloading) {
-      const done = m.progress && m.progress[0] ? m.progress[0] : 0;
-      const total = m.progress && m.progress[1] ? m.progress[1] : m.bytes;
-      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-      progHtml = `<div class="mcard-prog"><div class="meter"><i style="width:${pct}%"></i></div><small>${pct}% · ${nf1.format(done / 1e9)} / ${nf1.format(total / 1e9)} GB</small></div>`;
-    }
+  const stdParts = [];
+  if (basaltModel) {
+    stdParts.push(renderHeroModelCard(basaltModel, ready, loading, busy));
+  }
+  if (qwen4Gguf.length) {
+    stdParts.push(`<div class="mgroup">
+      <div class="mgroup-head">
+        <h3>Qwen4 35B A3B · llama.cpp</h3>
+        <span>1M context · NVFP4 KV · CPU+GPU MoE offload</span>
+      </div>
+      <div class="mgrid-4">${qwen4Gguf.map((m) => renderCompactQwen4Card(m, ready, loading, busy)).join("")}</div>
+    </div>`);
+  }
+  if (qwen38Std.length) {
+    stdParts.push(`<div class="mgroup">
+      <div class="mgroup-head">
+        <h3>Qwen3.8 27B · q27 Native</h3>
+        <span>262K context · ~500 tok/s · DSpine speculative decode &amp; subagent mode</span>
+      </div>
+      <div class="model-grid">${qwen38Std.map((m) => renderStandardModelCard(m, ready, loading, busy, toneClass, false)).join("")}</div>
+    </div>`);
+  }
 
-    let actionHtml = "";
-    if (m.downloading) {
-      actionHtml = `<button class="btn sm" type="button" data-cancel-model="1">Cancel download</button>`;
-    } else if (m.switching) {
-      actionHtml = `<button class="btn sm" type="button" disabled>Switching…</button>`;
-    } else if (isLoaded) {
-      actionHtml = `<button class="btn sm" type="button" disabled>Loaded</button>`;
-    } else if (isLoading) {
-      actionHtml = `<button class="btn sm" type="button" disabled>Loading…</button>`;
-    } else if (m.installed) {
-      actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busyDownload || busySwitch ? "disabled" : ""}>Load model</button>`;
-    } else {
-      actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busyDownload || busySwitch ? "disabled" : ""}>Download &amp; load</button>`;
-    }
+  const hideStd = s.setup?.state === "needed";
+  $("stdModels").hidden = hideStd || !stdParts.length;
+  $("stdModels").innerHTML = stdParts.join("");
 
-    return `<article class="mcard" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
-      <div class="mcard-top">
-        <h3>${esc(m.label)}</h3>
-        <span class="pill ${toneClass[m.tone] || "main"}">${esc(m.badge)}</span>
-        <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
-      </div>
-      <p class="mcard-desc">${esc(m.summary)}</p>
-      <div class="mcard-meta">
-        <span>${esc(m.tradeoff)}</span>
-        <code>${esc(m.repo)}</code>
-      </div>
-      ${progHtml}
-      <div class="mcard-foot">
-        <span class="mcard-specs">${gb} GB · ${nf1.format(m.vram_gib)} GiB VRAM</span>
-        <div class="mcard-actions">${actionHtml}</div>
-      </div>
-    </article>`;
-  }).join("");
+  const extras = models.filter((m) => m.category === "extra" && matches(m));
+  $("extraGroup").hidden = !extras.length;
+  extraBox.innerHTML = extras.map((m) => renderStandardModelCard(m, ready, loading, busy, toneClass, true)).join("");
+
+  $("modelsEmpty").hidden = (!hideStd && stdParts.length > 0) || extras.length > 0;
 }
 
 function renderClients(s) {
@@ -1848,6 +2045,12 @@ $("updateBanner").addEventListener("click", async (event) => {
 });
 $("checkUpdatesNow").addEventListener("click", () => act("/api/update/check"));
 $("modelsSection").addEventListener("click", async (event) => {
+  const filterBtn = event.target.closest("[data-mfilter]");
+  if (filterBtn) {
+    store.modelFilter = filterBtn.dataset.mfilter;
+    if (store.state) renderModels(store.state);
+    return;
+  }
   const cancelBtn = event.target.closest("[data-cancel-model]");
   if (cancelBtn) {
     if (confirm("Cancel model download? Already downloaded files are kept and resume later.")) act("/api/setup/cancel");

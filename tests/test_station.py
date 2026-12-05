@@ -70,7 +70,7 @@ class StationTests(unittest.TestCase):
         raise AssertionError(f"timed out waiting for {message}")
 
     def test_start_serves_q27_metrics_ui_state_and_stops_cleanly(self):
-        station = self.make()
+        station = self.make(weights="gittensor")
         supervisor = station.supervisor
         self.assertTrue(supervisor.start())
         self.assertFalse(supervisor.start())
@@ -206,13 +206,13 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(env["QWEN_STATION_API_KEY"], "qs-0123456789abcdef")
             self.assertEqual(env["Q27_ACT_A4X2"], "decode")
 
-            no_spec = Q27Launcher(Config(prefix=str(prefix), spec="none", vision=False, fit_context=False))
+            no_spec = Q27Launcher(Config(prefix=str(prefix), weights="gittensor", spec="none", vision=False, fit_context=False))
             self.assertNotIn("--draft-dir", no_spec.command(PRESETS["262k"]))
             self.assertEqual(no_spec.environment()["VISION"], "off")
             self.assertEqual(no_spec.environment()["MAX_TOKENS_FIT"], "0")
             self.assertEqual(no_spec.environment()["Q27_ACT_A4X2"], "decode")
 
-            a4x2_off = Q27Launcher(Config(prefix=str(prefix), extra_env="Q27_ACT_A4X2=off"))
+            a4x2_off = Q27Launcher(Config(prefix=str(prefix), weights="gittensor", extra_env="Q27_ACT_A4X2=off"))
             self.assertEqual(a4x2_off.environment()["Q27_ACT_A4X2"], "off")
 
     def test_context_is_fitted_to_the_free_vram_for_q27(self):

@@ -687,7 +687,7 @@ class SpecializedModelsTests(unittest.TestCase):
                 res = station.switch_model("whitehat")
             self.assertFalse(res["ok"])
             self.assertIn("free", res["error"])
-            self.assertEqual(cfg.weights, "gittensor")
+            self.assertEqual(cfg.weights, "qwen4-basalt")
             sup.stop.assert_not_called()
 
             # 2. With sufficient disk space, missing model triggers setup download + autostart on completion.

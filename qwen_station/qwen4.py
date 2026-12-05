@@ -120,7 +120,6 @@ GGUF_PROFILES = {
 }
 BASALT_TUNING = Tuning(NATIVE_CONTEXT, 4, 0, 0, 0, 8, False, shared_pool=True)
 PROFILES = {
-    **GGUF_PROFILES,
     basalt.KEY: {
         "label": f"{TITLE} (Basalt NVFP4)", "short": "Qwen4 Basalt NVFP4", "category": "standard",
         "quant": "NVFP4", "model_id": MODEL_ID + "-nvfp4", "repo": "kaushikvira/Qwen4-35B-A3B-nvfp4-basalt",
@@ -131,6 +130,7 @@ PROFILES = {
         "tradeoff": "Up to four agent slots with an elastic KV pool. Exact code retrieval can vary at full context.",
         "note": "First use downloads the Basalt runtime and the 45.4 GB model pack if missing. Station selects RAM or SSD placement.",
     },
+    **GGUF_PROFILES,
 }
 QUANT_BY_ID = {profile["model_id"]: profile["quant"] for profile in PROFILES.values()}
 ASSETS = {

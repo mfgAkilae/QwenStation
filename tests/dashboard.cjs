@@ -70,7 +70,10 @@ test("first launch selects the Basalt model with one click", async t => {
     return route.fulfill({json:{ok:true}});
   });
   await page.evaluate(() => poll());
-  await page.locator('#notice [data-switch-model="qwen4-basalt"]').click();
+  const firstModel = page.locator("#notice [data-switch-model]").first();
+  assert.equal(await firstModel.getAttribute("data-switch-model"), "qwen4-basalt");
+  assert.match(await firstModel.textContent(), /Default/);
+  await firstModel.click();
   assert.deepEqual(requests, [{weights:"qwen4-basalt"}]);
 });
 

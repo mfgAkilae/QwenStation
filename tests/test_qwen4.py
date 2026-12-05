@@ -8,12 +8,31 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qwen_station import clients, metrics, q27_engine, qwen4
-from qwen_station.config import Config, MODEL_ID
+from qwen_station.config import Config, MODEL_ID, load_config
 from qwen_station.setup import Q27Setup
 from qwen_station.supervisor import LogBuffer, Q27Launcher, Supervisor
 
 
 class Qwen4Tests(unittest.TestCase):
+    def test_first_launch_and_saved_or_cli_model_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = root / "settings.json"
+            with patch("qwen_station.config.app_dir", return_value=root), \
+                    patch("qwen_station.config.settings_path", return_value=settings):
+                fresh = load_config()
+                self.assertEqual((fresh.weights, fresh.model_id, fresh.engine_label),
+                                 ("qwen4-basalt", "qwen4-35b-a3b-nvfp4", "Basalt 0.6.2"))
+                self.assertEqual(fresh.qwen4_tuning.pool_tokens, 1048576)
+                settings.write_text('{"slots": 2}', encoding="utf-8")
+                self.assertEqual(load_config().weights, fresh.weights)
+                saved = '{"weights": "gittensor", "slots": 2}'
+                settings.write_text(saved, encoding="utf-8")
+                restored = load_config()
+                self.assertEqual((restored.weights, restored.slots), ("gittensor", 2))
+                self.assertEqual(load_config(overrides={"weights": "qwen4-q8"}).weights, "qwen4-q8")
+                self.assertEqual(settings.read_text(encoding="utf-8"), saved)
+
     def test_basalt_owns_its_model_and_respects_settings(self):
         config = Config(prefix="station", weights="qwen4-basalt", slots=6, basalt_memory="ssd",
                         spec="none", vision=False, api_key="test-key", api_port=9999)

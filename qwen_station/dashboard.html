@@ -261,7 +261,7 @@ td.dim { color: var(--ink-3); }
 .std-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
 .std-btn { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: border-color .12s, background .12s, color .12s; }
 .std-btn:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
-.std-btn[data-active="true"] { border-color: rgba(92, 200, 214, .48); background: var(--data-soft); color: var(--data); font-weight: 600; cursor: default; }
+.std-btn[data-active="true"] { border-color: rgba(92, 200, 214, .48); background: var(--data-soft); color: var(--data); font-weight: 600; }
 .std-btn:disabled { opacity: .65; cursor: default; }
 .models-intro { color: var(--ink-2); font-size: 12.5px; margin-bottom: 12px; }
 .model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -436,7 +436,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
 
   <header class="top">
     <div class="ident">
-      <h1 id="title">Qwen3.8 27B</h1>
+      <h1 id="title">Qwen Station</h1>
       <span class="meta" id="metaLine"></span>
       <span class="chip accent" id="subChip" hidden></span>
       <span class="mock" id="mockTag" hidden>Mock</span>
@@ -732,7 +732,7 @@ details.adv[open] > summary { border-bottom: 1px solid var(--line); }
         <div class="adv-grid">
           <div class="s-field" data-key="weights">
             <label for="weights">Weights</label>
-            <select id="weights"><option value="gittensor">Gittensor NVFP4 (18 GB)</option><option value="gdnfp4">mkyt gdnfp4 (19.2 GB, FP8 attn)</option></select>
+            <select id="weights"></select>
             <p class="err" hidden></p>
           </div>
           <div class="s-field" data-key="spec">
@@ -1180,7 +1180,7 @@ function renderNotice(s) {
     const options = (s.models || []).filter(m => m.category === "standard");
     const selection = options.map(m => modelButton(m, s, blocked)).join("");
     html = `<h2>Choose a model to start</h2>
-      <p>Station includes the runtimes and downloads the selected weights once. Models already on this drive are reused.</p>
+      <p>Click a model to start. Station downloads any missing runtime and weights, then reuses them on later starts.</p>
       <div class="std-bar" aria-label="Start a model">${selection}</div>
       <details id="setupOptions"><summary>Setup options</summary>
         ${blocked ? "" : `<ul>${needs}</ul>`}
@@ -1466,13 +1466,6 @@ function renderPositions(s) {
   if (rates.length) barChart($("posChart"), rates);
 }
 
-const AGENT_HOW = {
-  t3code: "OpenCode or Pi → <code>vllm/qwen38-gittensor-dflash</code>",
-  opencode: "Pick <code>Qwen Station q27 RTX 5090</code> in <code>/models</code>",
-  pi: "<code>/model</code> → <code>vllm/qwen38-gittensor-dflash</code>",
-  deepseek: "Pick <code>Qwen Station q27 RTX 5090</code>",
-  copilot: "Chat model picker → <code>Qwen Station</code>",
-};
 const AGENT_STATE = { ok: "Configured", outdated: "Updates on start", missing: "Not installed", error: "Failed" };
 
 function modelButton(m, s, busy) {
@@ -1480,7 +1473,7 @@ function modelButton(m, s, busy) {
   const loading = m.switching || (m.active && ["starting", "preflight", "stopping"].includes(s.state));
   const tag = loaded ? " · loaded" : m.downloading ? " · downloading…" : loading ? " · loading…"
     : m.installed ? "" : ` · ${nf1.format(m.bytes / 1e9)} GB`;
-  return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${busy || loaded || loading || m.downloading ? "disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">${esc(m.label)}${esc(tag)}</button>`;
+  return `<button class="std-btn" type="button" data-switch-model="${esc(m.id)}" data-active="${m.active}" ${busy || loaded || loading || m.downloading ? "disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">${esc(m.label)}${m.badge === "Default" ? " · Default" : ""}${esc(tag)}</button>`;
 }
 
 function renderModels(s) {
@@ -1570,7 +1563,7 @@ function renderClients(s) {
     ? `Subagent model: <code>${esc(s.model.subagent_id)}</code> (up to ${nf0.format(s.model.subagent_context)} tok). Main on <code>${esc(s.api.model)}</code> goes first.` : "";
   const entries = Object.values(s.clients || {});
   const chosen = entries.filter((c) => c.selected !== false);
-  const sig = JSON.stringify(entries);
+  const sig = JSON.stringify([entries, s.api.model]);
   const box = $("clients");
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
@@ -1579,9 +1572,16 @@ function renderClients(s) {
       : "No coding agents selected. Click “Configure” to enable automatic sync."}</p>`;
     return;
   }
+  const agentHow = {
+    t3code: `OpenCode or Pi → <code>vllm/${esc(s.api.model)}</code>`,
+    opencode: "Pick <code>Qwen Station q27 RTX 5090</code> in <code>/models</code>",
+    pi: `<code>/model</code> → <code>vllm/${esc(s.api.model)}</code>`,
+    deepseek: "Pick <code>Qwen Station q27 RTX 5090</code>",
+    copilot: "Chat model picker → <code>Qwen Station</code>",
+  };
   const mark = { ok: "check", error: "x", outdated: "warn", missing: "warn" };
   box.innerHTML = chosen.map((c) => `<div class="client" data-s="${esc(c.status)}">${icon(mark[c.status] || "dot")}
-    <div><b>${esc(c.client)}</b> · ${esc(c.detail)}${c.status === "ok" && AGENT_HOW[c.id] ? `<small>${AGENT_HOW[c.id]}</small>` : ""}<span>${esc(c.path)}</span></div></div>`).join("");
+    <div><b>${esc(c.client)}</b> · ${esc(c.detail)}${c.status === "ok" && agentHow[c.id] ? `<small>${agentHow[c.id]}</small>` : ""}<span>${esc(c.path)}</span></div></div>`).join("");
 }
 
 /* ---------- log ---------- */

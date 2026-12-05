@@ -184,7 +184,7 @@ def markdown(summary: list[dict]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="http://127.0.0.1:8000", help="server root, without /v1")
-    parser.add_argument("--model", default="qwen38-gittensor-dflash")
+    parser.add_argument("--model", help="Model ID (default: the first model served by Station)")
     parser.add_argument("--api-key", default=os.environ.get("QWEN_API_KEY", ""),
                         help="the API key, if the settings have one (default: the variable QWEN_API_KEY)")
     parser.add_argument("--label", default="", help="a name for this run, stored in the result")
@@ -204,6 +204,13 @@ def main() -> int:
         if name not in PROMPTS:
             parser.error(f"unknown class {name}")
     contexts = [int(value) for value in args.contexts.split(",") if value]
+    if not args.model:
+        headers = {"Authorization": f"Bearer {args.api_key}"} if args.api_key else {}
+        with OPENER.open(urllib.request.Request(f"{args.base}/v1/models", headers=headers), timeout=10) as response:
+            models = json.load(response)["data"]
+        if not models:
+            parser.error("No model is running in Station.")
+        args.model = models[0]["id"]
     rows = []
     print(f"=== {args.label or args.base}", flush=True)
     run(args, "warmup", "warmup", "Reply with OK.", 16)

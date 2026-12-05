@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from . import qwen4
+from . import basalt, qwen4
 
 Q27_VERSION = "0.8.1"
 ENGINE_VERSION = f"q27-{Q27_VERSION}"
@@ -28,7 +28,6 @@ WEIGHT_PROFILES = {
         "label": "Gittensor NVFP4",
         "short": "NVFP4",
         "category": "standard",
-        "badge": "Default",
         "tone": "accent",
         "repo": "gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090",
         "rev": "5b7a687fc8211a5d631c8ca6a593dd37eb26ce33",
@@ -38,7 +37,7 @@ WEIGHT_PROFILES = {
         "reserve_gib": 17.5,
         "summary": "Official Qwen3.8 27B in full NVFP4. Fastest daily driver for coding, agents, and long-context work with lowest VRAM usage.",
         "tradeoff": "15.1 GiB weights · highest DSpine acceptance.",
-        "note": "Default: same NVFP4 checkpoint as Qwen Station 2.x (18.0 GB)",
+        "note": "Same NVFP4 checkpoint as Qwen Station 2.x (18.0 GB)",
     },
     "gdnfp4": {
         "label": "mkyt gdnfp4 (NVFP4-GDN + FP8 Attn)",
@@ -149,7 +148,7 @@ SPEC_PROFILES = {
     },
 }
 
-DEFAULT_WEIGHTS = "gittensor"
+DEFAULT_WEIGHTS = basalt.KEY
 DEFAULT_SPEC = "dspine"
 
 _SKIP_EXTENSIONS = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf")

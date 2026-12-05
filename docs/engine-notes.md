@@ -2,7 +2,7 @@
 
 Technical architecture and benchmark measurements for the `engine/q27` branch (`Qwen Station 3.0.0-q27.1`).
 
-## The Stack
+## Qwen3.8 stack
 
 | Component | Pin | Notes |
 |---|---|---|
@@ -128,6 +128,8 @@ At 32,757 input tokens, GPU KV with MTP 8 reached 606.7 tok/s versus 278.6 tok/s
 In a separate agent workflow with the installed Station monitoring Basalt, a client sent a 1,015,009-token request. The model called `read_file` with the correct path. The client read the file from disk and the follow-up reproduced the function with an exact Python syntax tree. Changing `tool_choice` from `required` to `none` between turns gave zero cached tokens and a second 110.7 s prefill. Keeping the same tool schema and `tool_choice=auto` on both turns produced the correct call and the exact function again. After the initial 110.3 s prefill, the follow-up reused 1,015,027 of 1,015,078 input tokens and returned all 44 output tokens in 0.265 s.
 
 ### Basalt agent runtime for Windows and Linux
+
+Starting with q27.16, a new installation selects Qwen4 35B A3B (Basalt NVFP4). A saved model selection takes precedence, and `--weights` overrides it for the current launch.
 
 The [q27.15 testing release](https://github.com/mfgAkilae/QwenStation/releases/tag/v3.0.0-q27.15) fetches the [Basalt runtime for the selected platform](https://github.com/mfgAkilae/QwenStation/releases/tag/runtime-basalt-0.6.2-station1) on first use. The Windows archive is 86 MB and includes its Python interpreter. The 82 MB Linux archive uses the AppImage interpreter. Both include the Basalt executables, Python dependencies and licenses. The apps provide the CUDA libraries.
 

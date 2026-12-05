@@ -80,7 +80,7 @@ class Config:
     prefix: str = ""  # install folder holding engine/ and models/
     engine_location: str = ""  # persisted alias for prefix
     preset: str = "262k"
-    weights: str = DEFAULT_WEIGHTS  # "gittensor" | "gdnfp4"
+    weights: str = DEFAULT_WEIGHTS
     qwen4_profile: str = "coding"
     basalt_memory: str = "auto"
     spec: str = DEFAULT_SPEC  # "dspine" | "dflash2" | "none"

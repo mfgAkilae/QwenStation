@@ -236,7 +236,7 @@ class ApiKeyTests(TempData):
             self.assertEqual(settings.validate(config, settings.values(config), {"api_key": key}, [])[1], "", key)
 
     def test_the_server_gets_the_key_through_its_environment_not_its_command_line(self):
-        config = Config(prefix=str(self.home), api_key=self.KEY)
+        config = Config(prefix=str(self.home), weights="gittensor", api_key=self.KEY)
         launcher = Q27Launcher(config)
         with mock.patch.dict(os.environ, {"QWEN_STATION_API_KEY": "from-desktop"}):
             env = launcher.environment()
@@ -287,7 +287,7 @@ class MainSessionFirstTests(TempData):
     """Main session first: full context and priority for main, dedicated context window for subagents."""
 
     def preflight(self, free_gib, total_gib=31.84, **overrides):
-        config = Config(**{"autostart": False, "open_window": False, "register_clients": False, **overrides})
+        config = Config(weights="gittensor", autostart=False, open_window=False, register_clients=False, **overrides)
         supervisor = Supervisor(config, MockLauncher(config))
         row = {"index": 0, "name": "NVIDIA GeForce RTX 5090",
                "mem_total": int(total_gib * 1024), "mem_free": int(free_gib * 1024)}
@@ -332,7 +332,7 @@ class MainSessionFirstTests(TempData):
 
     def test_launcher_environment_and_dashboard_expose_subagent_config(self):
         preset = self.preflight(26.6, slots=2, main_first=True, subagent_context=131072)
-        launcher = Q27Launcher(Config(prefix=str(self.home), slots=2, main_first=True, subagent_context=131072))
+        launcher = Q27Launcher(Config(prefix=str(self.home), weights="gittensor", slots=2, main_first=True, subagent_context=131072))
         env = launcher.environment(preset)
         self.assertEqual(env["QWEN_STATION_SUBAGENT_MODEL"], config_module.SUBAGENT_MODEL_ID)
         self.assertEqual(env["QWEN_STATION_MAIN_FIRST"], "1")
@@ -343,12 +343,12 @@ class MainSessionFirstTests(TempData):
         self.assertEqual(env_off["QWEN_STATION_MAIN_FIRST"], "0")
         self.assertEqual(env_off["QWEN_STATION_SUBAGENT_CONTEXT"], "0")
 
-        station = self.station(slots=2, main_first=True, subagent_context=98304)
+        station = self.station(weights="gittensor", slots=2, main_first=True, subagent_context=98304)
         model = station.state_json()["model"]
         self.assertEqual((model["subagent_id"], model["subagent_context"]),
                          (config_module.SUBAGENT_MODEL_ID, 98304))
         self.assertEqual(station.settings_json()["subagent_model"], config_module.SUBAGENT_MODEL_ID)
-        self.assertIsNone(self.station(slots=2).state_json()["model"]["subagent_context"])
+        self.assertIsNone(self.station(weights="gittensor", slots=2).state_json()["model"]["subagent_context"])
 
     def test_runner_path_syncs_updated_bundled_runner(self):
         engine_dir = self.home / "engine"

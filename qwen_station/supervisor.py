@@ -375,6 +375,7 @@ class MockLauncher:
     def environment(self, preset: dict | None = None) -> dict[str, str]:
         env = dict(os.environ)
         env["QWEN_STATION_MOCK_MODEL"] = self.config.model_id
+        env["QWEN_STATION_MOCK_WEIGHTS"] = self.config.weights
         env.pop("QWEN_STATION_API_KEY", None)
         env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
         sub_ctx = int(preset.get("subagent_context", 0)) if preset else 0

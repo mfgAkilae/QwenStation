@@ -1,11 +1,8 @@
 {
-  "preset": "262k",
-  "weights": "gittensor",
-  "spec": "dspine",
-  "kv_cache": "nvfp4",
+  "weights": "qwen4-basalt",
+  "basalt_memory": "auto",
   "slots": 1,
   "vision": true,
-  "fit_context": true,
   "close_action": "stop",
   "lan": false
 }

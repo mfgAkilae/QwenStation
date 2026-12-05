@@ -72,7 +72,7 @@ class Q27SetupTests(unittest.TestCase):
         (bundled / "q27_runner.py").write_text("# runner\n", encoding="utf-8")
         (bundled / "engine.env").write_text(f"ENGINE_VERSION={q27_engine.ENGINE_VERSION}\n", encoding="utf-8")
 
-        cfg = Config(prefix=str(prefix), spec="dspine")
+        cfg = Config(prefix=str(prefix), weights="gittensor", spec="dspine")
         runner = setup.Q27Setup(cfg, LogBuffer())
         done = []
         runner.on_done = lambda: done.append(True)

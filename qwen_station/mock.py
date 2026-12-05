@@ -15,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import basalt
 from .config import MODEL_ID, SUBAGENT_MODEL_ID
 
 POOL_PAGES = 7010  # 448,640 tokens (64 tokens/page)
@@ -286,6 +287,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, self.state.metrics().encode(), "text/plain; version=0.0.4")
         elif path == "/ui/state":
             self._send(200, json.dumps(self.state.ui_state()).encode())
+        elif path == "/props" and os.environ.get("QWEN_STATION_MOCK_WEIGHTS") == basalt.KEY:
+            if not self._authorized():
+                self._send(401, b'{"error":{"message":"Invalid or missing API key."}}')
+                return
+            self._send(200, json.dumps({"basalt": {}, "default_generation_settings": {"n_ctx": self.state.context}}).encode())
         elif path == "/v1/models":
             if not self._authorized():
                 self._send(401, b'{"error":{"message":"Invalid or missing API key."}}')

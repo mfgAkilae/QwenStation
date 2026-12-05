@@ -37,7 +37,7 @@ from .config import (
     settings_path,
 )
 from .gpu import GpuMonitor
-from .q27_engine import Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
+from .q27_engine import DEFAULT_WEIGHTS, Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
 from .setup import make_setup, uninstall_message
 from .supervisor import Supervisor, http_get
 
@@ -219,7 +219,7 @@ class Station:
                 "label": info["label"],
                 "short": info.get("short", info["label"]),
                 "category": info.get("category", "standard"),
-                "badge": info.get("badge", ""),
+                "badge": "Default" if key == DEFAULT_WEIGHTS else info.get("badge", ""),
                 "tone": info.get("tone", "accent"),
                 "repo": info["repo"],
                 "bytes": int(info["bytes"]),
@@ -881,7 +881,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", help="Path to a qwen-station.json")
     parser.add_argument("--preset", choices=sorted(PRESETS))
     parser.add_argument("--weights", choices=tuple(WEIGHT_PROFILES),
-                        help=f"Weight profile: {', '.join(WEIGHT_PROFILES)}")
+                        help=f"Weight profile (default: {DEFAULT_WEIGHTS})")
     parser.add_argument("--spec", choices=tuple(SPEC_PROFILES),
                         help="Speculative drafter: dspine (default), dflash2, or none")
     parser.add_argument("--api-host", dest="api_host",

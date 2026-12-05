@@ -244,10 +244,12 @@ basalt_requests_finished_total{model_name="qwen4",finished_reason="stop"} 2
             def install():
                 qwen4.install_runtime(prefix, lambda *_: None, lambda: False, lambda *_: None)
 
-            with patch.object(qwen4, "bundles", return_value=prefix / "unbundled"), \
-                    patch.dict(qwen4.ASSETS, windows=assets, linux=assets), patch("urllib.request.urlopen", response):
+            with patch.dict(qwen4.ASSETS, windows=assets, linux=assets), patch("urllib.request.urlopen", response):
                 with patch.dict(assets, {"cudart-test.zip": "0" * 64}), self.assertRaisesRegex(ValueError, "SHA256"):
                     install()
+                self.assertFalse(server.parent.exists())
+                with self.assertRaises(InterruptedError):
+                    qwen4.install_runtime(prefix, lambda *_: None, lambda: True, lambda *_: None)
                 self.assertFalse(server.parent.exists())
                 install()
                 self.assertEqual(server.read_bytes(), b"runtime")

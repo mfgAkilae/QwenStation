@@ -87,7 +87,6 @@ def app_files() -> list[tuple[str, bytes, int]]:
     for name, data, _ in station:
         digest.update(name.encode() + b"\0" + data)
     digest.update(start + PYTHON_SHA256.encode())
-    digest.update((ROOT / "packaging/bundle-runtimes.py").read_bytes())
     for layer in Q27_OCI_LAYERS:
         digest.update(layer.encode())
     return [
@@ -194,8 +193,6 @@ def fill(appdir: Path, work: Path) -> None:
         for path in (appdir / "python").glob(pattern):
             shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
     install_q27_into(appdir, work)
-    subprocess.run([sys.executable, str(ROOT / "packaging/bundle-runtimes.py"), "linux",
-                    "--output", str(appdir / "station/qwen_station/bundles")], check=True)
     for name, data, mode in app_files():
         path = appdir / name
         path.parent.mkdir(parents=True, exist_ok=True)

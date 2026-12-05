@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import os
 import shutil
-import sys
 import tarfile
 import tempfile
 import zipfile
@@ -128,7 +127,7 @@ PROFILES = {
         "modes": dict.fromkeys(MODES, BASALT_TUNING),
         "summary": "Basalt with speculative decoding and NVFP4 KV.",
         "tradeoff": "Up to four agent slots with an elastic KV pool. Exact code retrieval can vary at full context.",
-        "note": "First use downloads the Basalt runtime and the 45.4 GB model pack if missing. Station selects RAM or SSD placement.",
+        "note": "First use downloads the CUDA and Basalt runtimes and the 45.4 GB model pack if missing. Station selects RAM or SSD placement.",
     },
     **GGUF_PROFILES,
 }
@@ -218,21 +217,11 @@ def command(config, folder: Path, context: int, free_mib: int | None = None) -> 
     return args
 
 
-def bundles() -> Path:
-    from .config import resource_path
-    bundled = resource_path("bundles")
-    if bundled.is_dir() or getattr(sys, "frozen", False):
-        return bundled
-    return Path(__file__).resolve().parents[1] / ".build" / "bundles" / ("windows" if os.name == "nt" else "linux")
-
-
 def runtime_ready(prefix, key):
     return executable(prefix).is_file() and (key != basalt.KEY or basalt.ready(prefix))
 
 
 def install_runtime(prefix: Path, progress, cancelled, log) -> None:
-    from .config import resource_path
-
     server = executable(prefix)
     if server.is_file():
         return
@@ -242,13 +231,6 @@ def install_runtime(prefix: Path, progress, cancelled, log) -> None:
         stage = work / "runtime"
         stage.mkdir()
         for name, expected in ASSETS["windows" if os.name == "nt" else "linux"].items():
-            packaged = bundles() / name
-            if packaged.is_file():
-                log(f"Unpacking bundled {name}")
-                unpack(packaged, stage)
-                continue
-            if getattr(sys, "frozen", False) or resource_path("bundles").is_dir():
-                raise RuntimeError(f"Missing packaged runtime {name}. Reinstall Qwen Station.")
             log(f"Downloading {name}")
             archive = work / name
             release = (f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}"
@@ -256,6 +238,8 @@ def install_runtime(prefix: Path, progress, cancelled, log) -> None:
             url = f"{release}/{name}"
             download_verified(url, archive, expected, progress, cancelled)
             unpack(archive, stage)
+        if cancelled():
+            raise InterruptedError("Cancelled")
         if not (stage / server.name).is_file():
             raise RuntimeError(f"{server.name} missing from llama.cpp release")
         # Publish only a complete pair of verified archives.

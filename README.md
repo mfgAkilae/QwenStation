@@ -1,9 +1,9 @@
 # Qwen Station q27 (`engine/q27` preview)
 
 Run **Qwen4 35B A3B** or **Qwen3.8 27B** on a single **RTX 5090**. Qwen Station starts the matching native
-engine on Windows or Linux. Both apps include llama.cpp, [q27](https://github.com/mkyt/qwen3-27b-5090), Python and their CUDA runtime libraries. New installations select **Qwen4 35B A3B (Basalt NVFP4)** by default. Click it to start. Station downloads the Basalt runtime on first use. Updates keep your saved model selection. It reuses installed runtimes and complete local weights, resumes interrupted model downloads and starts the server.
+engine on Windows or Linux. Both lightweight desktop packages bundle [q27](https://github.com/mkyt/qwen3-27b-5090) and Python. New installations select **Qwen4 35B A3B (Basalt NVFP4)** by default. Click it to start. Station downloads any missing Qwen4 CUDA/llama.cpp and Basalt runtimes on first use (SHA-256 verified). Updates keep your saved model selection. It reuses installed runtimes and complete local weights, resumes interrupted model downloads and starts the server.
 
-> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.16`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
+> **Preview branch (`engine/q27`):** This edition ships as a separate Pre-Release (`v3.0.0-q27.17`) and installs side-by-side with Qwen Station 2.x (vLLM) under separate app, config, and data folders (`Qwen Station q27`, `%LOCALAPPDATA%\QwenStation-q27`, `~/.config/qwen-station-q27`). Existing local Gittensor NVFP4 weights are reused automatically.
 
 ## Features
 
@@ -88,15 +88,15 @@ Measured on the same RTX 5090 (Windows 11, 262,144 context, NVFP4 KV, same `gitt
 
 ## Install on Windows
 
-Open the [Windows app](https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.16/Qwen-Station-Setup-3.0.0-q27.16.exe). Click a model on the first screen. Station uses its default folder and creates Start Menu and desktop shortcuts. To choose another folder, open **Setup options** before selecting a model.
+Open the [Windows app](https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.17/Qwen-Station-Setup-3.0.0-q27.17.exe). Click a model on the first screen. Station uses its default folder and creates Start Menu and desktop shortcuts. To choose another folder, open **Setup options** before selecting a model.
 
 ## Install on Linux
 
-Download the [Linux AppImage](https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.16/Qwen-Station-3.0.0-q27.16-x86_64.AppImage), make it executable, open it and click a model. Station adds a desktop entry and the command `~/.local/bin/qwen-station-q27`.
+Download the [Linux AppImage](https://github.com/mfgAkilae/QwenStation/releases/download/v3.0.0-q27.17/Qwen-Station-3.0.0-q27.17-x86_64.AppImage), make it executable, open it and click a model. Station adds a desktop entry and the command `~/.local/bin/qwen-station-q27`.
 
 ```sh
-chmod +x Qwen-Station-3.0.0-q27.16-x86_64.AppImage
-./Qwen-Station-3.0.0-q27.16-x86_64.AppImage
+chmod +x Qwen-Station-3.0.0-q27.17-x86_64.AppImage
+./Qwen-Station-3.0.0-q27.17-x86_64.AppImage
 ```
 
 For a fresh headless Basalt installation or a host without FUSE, use `--appimage-extract-and-run --setup --no-window`. The first Basalt setup needs network access for the runtime and any missing model weights. Once both are installed, Basalt starts offline.
@@ -140,10 +140,10 @@ qwen-station-q27 --uninstall
 
 ## Building from Source
 
-Both builds use `packaging/bundle-runtimes.py` to prepare pinned llama.cpp and CUDA assets. Basalt has a separate platform archive with its Python dependencies.
+Desktop packages bundle only the `q27` engine and Python; Qwen4 `llama.cpp`, CUDA 13.5, and Basalt runtimes are downloaded on demand on first model use. `packaging/bundle-runtimes.py --basalt` builds the standalone Basalt release archive with its Python dependencies.
 
-- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.16.exe` + `.sha256`).
-- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.16-x86_64.AppImage` + `.sha256`).
+- **Windows:** `.\build-exe.ps1 -Release` (downloads & SHA256-verifies pinned `qwen3-27b-5090-v0.8.1-windows-x64.zip`, runs unit tests, builds `dist\Qwen-Station-Setup-3.0.0-q27.17.exe` + `.sha256`).
+- **Linux (or WSL2):** `python3 build-linux.py` (downloads & SHA256-verifies standalone Python 3.12, AppImage runtime, and the 12 pinned OCI layers from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` via pure Python HTTPS — no Docker required — runs tests, builds `dist/Qwen-Station-3.0.0-q27.17-x86_64.AppImage` + `.sha256`).
 
 ## Credits & License
 

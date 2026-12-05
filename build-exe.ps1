@@ -46,10 +46,6 @@ if ($actualHash -ne $Q27Sha256) {
     throw "q27-windows-x64.zip SHA256 mismatch: expected $Q27Sha256, got $actualHash"
 }
 
-& $venvPython packaging/bundle-runtimes.py windows
-if ($LASTEXITCODE -ne 0) { throw 'Could not bundle the Qwen4 runtimes.' }
-$bundles = Join-Path $build 'bundles\windows'
-
 $engine = Join-Path $build 'engine'
 if (Test-Path $engine) { Remove-Item $engine -Recurse -Force }
 Copy-Item (Join-Path $PSScriptRoot 'qwen_station\engine') $engine -Recurse
@@ -63,8 +59,6 @@ Copy-Item $q27Zip (Join-Path $engine 'q27-windows-x64.zip') -Force
 & $venvPython -m PyInstaller --noconfirm --clean --onefile --windowed `
     --name 'Qwen-Station-q27' --icon $icon `
     --add-data "$(Join-Path $PSScriptRoot 'qwen_station\dashboard.html');qwen_station" `
-    --add-data "$bundles\llama-*.zip;qwen_station\bundles" `
-    --add-data "$bundles\cudart-*.zip;qwen_station\bundles" `
     --add-data "$engine;qwen_station\engine" `
     --add-data "$(Join-Path $PSScriptRoot 'qwen_station\setup-qwen-lan.ps1');qwen_station" `
     --distpath (Join-Path $PSScriptRoot 'dist') `

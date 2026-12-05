@@ -1,6 +1,8 @@
 {
-  "preset": "262k",
+  "weights": "qwen4-basalt",
+  "basalt_memory": "auto",
+  "slots": 1,
+  "vision": true,
   "close_action": "stop",
-  "lan": false,
-  "fit_context": true
+  "lan": false
 }

@@ -1,320 +1,207 @@
-# Engine notes
+# Engine Notes (`q27` Native Edition)
 
-Why the engine is set up the way it is. Everything here was measured on one machine: RTX 5090 (32 GB),
-Windows 11, WSL 2, vLLM 0.32.0 with FlashInfer 0.7.0.post1. Numbers are decode speeds with greedy sampling
-unless stated otherwise.
+Technical architecture and benchmark measurements for the `engine/q27` branch (`Qwen Station 3.0.0-q27.1`).
 
-## The stack
+## Qwen3.8 stack
 
-| Part | Choice |
-|---|---|
-| Target model | `gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090`: NVFP4 weights (ModelOpt format), 18.0 GiB on the GPU |
-| Drafter | `TechPrototyper/Qwen3.8-27B-DFlash2-fp8-vllm`: DFlash2, FP8, block size 8, so up to 7 speculative tokens |
-| KV cache | FP8, fixed pool, layers in groups of eight |
-| Decode kernel | XQA (TRT-LLM attention) |
-| Context | what the free VRAM holds: up to 229,376 tokens on Windows, 262,144 on Linux; one slot by default, up to four that share it |
+| Component | Pin | Notes |
+|---|---|---|
+| Inference engine | `mkyt/qwen3-27b-5090 v0.8.1` (`q27.dll` / `libq27.so`) | Custom C++/CUDA engine built specifically for Qwen3.8 27B on Blackwell (`sm_120`, RTX 5090). MIT license. |
+| Default target weights | `gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090` @ `5b7a687fc8211a5d631c8ca6a593dd37eb26ce33` | Same NVFP4 checkpoint as Qwen Station 2.x (15.05 GiB on device); reused locally when present. |
+| Optional target weights | `juzbox/Qwen3.8-27B-NVFP4-GDN` @ `3e686408cf61c2b579c67ab21696c9fc94e41e25` | GPTQ NVFP4 GDN projections + FP8 attention (19.2 GB on disk). |
+| Default drafter | `tencent/Qwen3.8-27B-DSpine-b16` @ `5f54174d301dbca65d9aa4448dc47e56732d9a12` | Adaptive 4–16 token speculative blocks (4.05 GB). |
+| Optional drafter | `incoai/Qwen3.8-27B-DFlash2` @ `015e795645c74b1a0eeef3b570031fb62e769bc5` | Fixed 8-token speculative blocks (4.05 GB). |
+| KV cache | NVFP4 (default, ~58K tok/GiB) or FP8 (~33K tok/GiB) | 64-token pages with automatic prefix caching and 4 GiB host state cache. |
+| Vision | `VISION=host` (default) or `VISION=off` | Streams the vision tower from pinned host RAM (~1 GB RAM, 0.0 GiB VRAM). |
 
-Typical acceptance length of the drafter is 4.5 to 5 tokens per round.
+## Packaging Design (Zero WSL, Zero Docker)
 
-## Decisions and their measurements
+- **Windows:** `build-exe.ps1` bundles the SHA256-verified `qwen3-27b-5090-v0.8.1-windows-x64.zip` (`86da65cd3d88...`) directly inside `Qwen-Station-Setup-3.0.0-q27.1.exe`. Setup unpacks it once into `<location>\engine\q27\`, avoiding PyInstaller multiprocessing freeze edge cases and Windows `MAX_PATH` DLL load failures (`Q27_LIB` and `Q27_DRAFT_VOCAB` are passed explicitly by `q27_runner.py`).
+- **Linux:** `build-linux.py` fetches the 12 pinned OCI layers (23.3 MB compressed total) from `ghcr.io/mkyt/qwen3-27b-5090:0.8.1` over standard HTTPS (anonymous OCI Registry v2 token, zero Docker daemon required), extracts `libq27.so`, `libcudart.so.13*`, the Python frontend, and the 5 Python 3.12 runtime packages (`tokenizers`, `jinja2`, `llguidance`, `markupsafe`, `pillow`) into the AppImage alongside `python-build-standalone` 3.12.16. `AppRun` exports `LD_LIBRARY_PATH="$here/q27/lib:..."`.
+- **Wrapper (`q27_runner.py`):** Launches upstream `frontend/server.py` unmodified while binding Qwen Station's `models/` directory (patching `qwen27b.paths.snapshot` before `launch.py` imports it) and enforcing optional `QWEN_STATION_API_KEY` authentication (`Authorization: Bearer` / `x-api-key`) via constant-time `hmac.compare_digest`.
 
-**Fixed KV pool instead of the automatic one.** `--kv-cache-memory-bytes` is set for every start. With the
-automatic pool vLLM takes all the memory it sees, Windows starts paging GPU memory, and the speed drops to a
-quarter (54 against 243 tok/s). The symptom is a GPU at 99 % utilization that draws only about 240 W.
+## Measured RTX 5090 Performance
 
-**The context follows the free VRAM.** A request of L tokens needs 1.62 GiB + L / 32,400 GiB in the KV pool;
-the pool gets 2 percent on top. Qwen Station keeps 22.0 GiB beside the pool (21.5 on Linux), computes the
-largest context that fits, in steps of 32,768 tokens, and refuses to start below 65,536.
+Measured on RTX 5090 (32 GB, Windows 11, native `q27 v0.8.1`, `gittensor` NVFP4 + `DSpine-b16`, `KV_DTYPE=nvfp4`, `MAX_TOKENS=262144`):
 
-The pool figures were 1.546 GiB and 32,730 tokens per GiB up to version 1.5.0, taken from the size vLLM
-reports for its cache. That left the pool 2 percent too small for one request of the whole context. Measured
-2026-11-17 with single cold requests in a pool of 6.617 GiB (context 163,840): 128,900 tokens filled 84 percent
-of the pool, 143,900 tokens 92, 150,908 tokens 94, 156,884 tokens 97. A prompt of 163,000 tokens reached 99
-percent, lost its blocks and started over, without end and without an error; vLLM does not count that as a
-preemption. With the new figures and 1 percent on top, a prompt of 163,388 tokens (99.7 percent of the
-context) was answered after 47 seconds with the pool at 99 percent, and a longer one got HTTP 400 at once. The
-2 percent are for the blocks of 1,648 tokens the cache is handed out in.
+- **VRAM footprint:** 24.8 GiB total (weights 15.045 GiB, KV pool 7,010 pages = 448,640 tokens, sequence state 0.69 GiB, activations 1.38 GiB).
+- **Greedy short decode:** 481–545 tok/s.
+- **Sampling decode (`T=1.0, top_p=0.95`):** 505 tok/s.
+- **Cold prefill:** 12,800 tok/s at 33K tokens; 8,600 tok/s at 129K tokens.
+- **Warm TTFT (prefix cache hit):** 0.22 s at 129K tokens.
+- **Correctness:** 8/8 first-try on the Python coding suite (up to 814.6 tok/s) and 5/5 exact retrieval on the 244K-token multi-needle test (40.36 s).
 
-The 22.0 GiB were 21.0 up to version 1.5.0, and the full context started without any fit whenever 0.92 of the
-card (29.3 GiB) was free. Measured 2026-11-17, that was too little. Weights and runtime take 20.3 GiB at the
-start and 20.8 to 21.3 GiB after one or two long sessions. Windows pages before the card is full: `nvidia-smi`
-stayed at 31.9 of 32.6 GiB in every run that paged. And the paging hides: vLLM allocates the whole pool at the
-start, Windows moves the untouched part out, and short prompts stay fast. With 30.1 GiB free and the full
-context, a session of 163K tokens decoded at 83 tok/s; with 229,376 tokens of context (30.6 GiB free) the same
-session ran at 380 to 400 tok/s, also after two long sessions, with `nvidia-smi` at 31.5 to 31.9 GiB. So the
-full context needs 31.9 GiB free, more than a 32 GB card has under Windows: there the largest context is
-229,376 tokens. On Linux nothing pages, so 0.5 GiB less is kept and the full context fits a free card; that
-figure is not measured on a Linux machine.
+## Qwen4 35B A3B on RTX 5090
 
-**Slots share the KV pool, and a slot costs nothing.** `--max-num-seqs` only limits how many requests run at
-once. vLLM reports its pool as "tokens" and "maximum concurrency", and both follow from one rule: a running
-request needs a fixed part plus its tokens. With a pool of 9.64 GiB it reported 264,910 tokens and 1.01x for
-requests of 262,144 tokens, 180,577 tokens and 2.76x for 65,536, and 45,471 tokens and 5.55x for 8,192, the
-same with 3 and with 4 slots. That fits a fixed part of 1.48 GiB per running request (the Mamba states and the
-snapshots for the draft tokens) and 32,500 tokens per GiB. So Qwen Station sizes the pool for one request of
-the full context, as before, and several requests share it: each one that runs takes the room of about 52,000
-tokens for its fixed part (1.62 GiB as the pool counts it). Requests that do not fit together wait; vLLM counted no preemption in any test.
-Two requests at once ran at 332 to 347 tok/s each (653 to 680 together), four at 344 to 449 each (1,365 to
-1,376 together). The verified kernel tuning applies with every number of slots (96 configs loaded, nothing
-measured again). The earlier preset with two slots and half the context each is gone.
+Measured on 2026-12-04 with Windows 11, a GeForce RTX 5090 32 GB, NVIDIA driver 621.40, a Ryzen 9 9950X3D and Qwen Station’s llama.cpp b12977 CUDA 13.5 build.
 
-**XQA decode kernel from vLLM 0.32 on.** With FlashInfer 0.7, XQA is faster at every context size: 214 to 289
-tok/s at 129K context against about 150 with the native kernel. On vLLM 0.29 (FlashInfer 0.6) it was the other
-way round, XQA collapsed with long context (51 against 178 tok/s at 129K), so `serve.sh` chooses by version.
+### Coding profile
 
-**KV groups of eight** (`patch-vllm-fp8-group-size.py`). The drafter's five layers would otherwise force groups
-of five for all 69 layers.
+Each quant serves one request with the model's native 1,048,576-token window. Input and generated tokens
+share that window. The standard coding-agent configuration sets a 32,768-token output budget.
+The GPU holds the KV cache (NVFP4 keys and values, including the indexer keys). The CPU handles the vision projector and the experts
+in the layers listed below. MTP is disabled. Each profile uses eight context checkpoints. The microbatch and CPU expert split were compared at the full native window using the same 16K input.
 
-**The drafter's KV group must be flagged** (`patch-vllm-eagle-group.py`). vLLM does not recognize the DFlash2
-drafter's sliding-window layers as the draft group. Without the fix the prefix cache never hits, and on 0.32 the
-KV cache needs 11.84 instead of 9.61 GiB for 262,144 tokens.
+The cold test sent a synthetic Python repository through the chat API. Three independent random revision
+IDs were defined near 7%, 51% and 93% of the input. Each response had to reproduce all three in order.
+The request reserved 32,768 tokens for output. Both requests used greedy decoding with reasoning disabled. These measurements cover retrieval on this workload.
+The warm follow-up asked for a different Python function at 34% of the same snapshot. Its parsed syntax tree had to match the original implementation.
 
-**Sliding-window block size must divide the primary block** (`patch-vllm-swblock-divisor.py`, vLLM 0.32.x only).
-Otherwise every 64-token block is padded to a full page: 2.3 GiB more KV memory and prefix cache hits only in
-steps of 6,592 instead of 1,648 tokens.
+| Quant | CPU expert layers / 40 | Microbatch | Actual input tokens | Correct IDs | Cold time | Cold prefill tok/s | Decode tok/s at depth | Warm follow-up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | 18 | 2048 | 1,015,436 | 3/3 | 6.5 min | 2656.4 | 26.3 | 3.4 s |
+| Q6_K | 24 | 2048 | 1,015,512 | 3/3 | 9.7 min | 1785.6 | 22.7 | 3.5 s (wrong constants) |
+| Q8_0 | 31 | 2048 | 1,015,417 | 3/3 | 14.4 min | 1185.0 | 19.7 | 4.1 s |
+| NVFP4 | 18 | 2048 | 1,015,516 | 3/3 | 6.1 min | 2773.2 | 24.1 | 3.1 s |
 
-**FP8 drafter loading** (`patch-vllm-dflash-quant.py`). The drafter's quantization config lacks the mapping for
-fused layers; loading fails without it.
+Q6_K retrieved all three revision IDs but copied the wrong constants when asked for the function by name. A separate run used the same snapshot and seed and added the source path to the follow-up prompt. That follow-up also returned incorrect constants in 4.09 s. At 524,234 input tokens it returned both the IDs and the exact function from its name alone. In the name-only run Q6 returned the body of the immediately preceding function, normalize_5145, under the requested name normalize_5146. With the path it copied the body of normalize_5157.
 
-**Verified kernel tuning, in place before the first start** (`patch-vllm-autotune-seed.py`, `autotune/`).
-FlashInfer picks kernel variants by timing them, and the result varies between runs. A bad pick costs up to
-40 %: 216 to 245 tok/s in a fresh installation against 287 to 297 with the verified file. vLLM stores the result
-per configuration hash, which includes the context size, so every new context size would measure again. The
-patch copies the verified file to the cache path before vLLM reads it. The autotuner itself also runs out of GPU
-memory once weights and the full KV pool are loaded, so `fp4_gemm` is skipped
-(`VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS`).
+NVFP4 was also tested on the same 1,015,512-token snapshot as Q6 (seed 57). It retrieved 3/3 revision IDs. Its name-only function follow-up did not match the original syntax tree (2.88 s). Both variants returned the same preceding function body.
 
-**Prebuilt GPU kernels** (`flashinfer-jit-cache-sm120f`). Without them FlashInfer compiles each kernel on the
-first start, one after the other. The largest one alone took 8 minutes; the whole first start more than half an
-hour. With the package the first start takes about two minutes: only a few XQA variants are still compiled, at
-6 to 10 seconds each. `vllm download-kernels` does the same but needs pip, which a uv venv does not have, and it
-downloads the kernels of six GPU generations.
+With at least 28 GiB of free VRAM before launch, CPU expert tensors occupy 8.17 GiB for Q4, 14.77 GiB for Q6, 24.70 GiB for Q8 and 7.17 GiB for NVFP4. These figures come from the tensors in the selected GGUF layers. The embedding table, projector and runtime buffers use additional memory. Under VRAM pressure Station assigns more expert layers to the CPU. When all 40 expert layers move to the host it also reduces the prefill microbatch to 128, keeping the native context. Q4_K_M, Q6_K, Q8_0 and NVFP4 each returned the correct short arithmetic answer with that placement and the 1,048,576-token window configured. The full-depth retrieval results in the table used the larger microbatch. The measured NVFP4 run used 18 CPU expert layers. Its baseline with at least 28 GiB free is 17.
 
-**The CUDA compiler needs linker names.** The pip packages `nvidia-cuda-nvcc` and friends are a runtime, not a
-toolkit. `provision.sh` adds what a kernel build needs at its link step: `lib64`, unversioned names such as
-`libcudart.so`, and `libcuda.so` from the GPU driver.
+The full attention cache uses 5,760 MiB (2,880 MiB each for keys and values). The indexer stores keys only and uses another 1,440 MiB. The same allocation with Q8_0 keys and Q4_0 values used 11,040 MiB.
 
-**A Python of uv's own, not the system's.** A distribution's `python3` comes without its headers, and the
-kernel build needs them. `provision.sh` therefore creates the venv with `--managed-python`: the same Python 3.12
-with headers on every distribution.
+The runs used seeds 41 (Q4), 57 (Q6), 73 (Q8) and 89 (NVFP4). To reproduce the Q4 cold request and immediate follow-up, run
 
-**Weights on the Linux filesystem.** Loading from a Windows drive through `/mnt` took about four minutes;
-from the distribution's own disk a start takes 45 to 80 seconds.
+```sh
+python tools/bench_context.py --model qwen4-35b-a3b --input-tokens 1015500 --seed 41
+```
 
-**Seven draft tokens per round by default, more as an option** (`draft_tokens`, `SPEC_TOKENS`). vLLM takes the
-block size of the DFlash2 drafter from the setting, not from the checkpoint, so the drafter can be asked for more
-than the 7 tokens it was trained for. Its acceptance does not stop there: with 15 draft tokens, position 8 is
-still kept in 60 percent of the rounds of a reasoning text and position 15 in 14 to 38 percent. Measured
-2026-11-17 (short prompt, 33K, 137K; tok/s): reasoning 451, 391, 323 with 7 draft tokens, 527, 443, 403 with 11
-and 554, 461, 419 with 15. Prose keeps about 2.5 tokens per round either way and gets up to 14 percent slower.
-Two costs: a round verifies more tokens (65 rounds per second with 7, 60 with 15; behind 137K tokens 54 and 46),
-and every extra draft token needs one more state snapshot per Mamba layer in the KV pool, 0.16 GiB or about
-5,400 tokens of context. Qwen Station sizes the pool for the setting.
+Use the selected quantization’s model ID and seed to reproduce another row. Add `--file-path` to include the path in the follow-up prompt.
 
-**Vision is off unless asked for, and has a cache of its own.** The checkpoint ships its image encoder
-(`model.visual`, 27 layers, bf16). `serve.sh` sets `--limit-mm-per-prompt` to 0 for images and video, and vLLM
-then does not load the encoder: 18.02 instead of 18.88 GiB for the model. With the setting `vision`, Qwen
-Station appends `--limit-mm-per-prompt.image 4 --limit-mm-per-prompt.video 0`; the start script puts extra
-arguments last and the last one wins, so the engine needs no change. Two things had to be found out, both on
-2026-11-17:
+### Coding in system RAM
 
-- vLLM keys its cache of compiled graphs without the multimodal settings (`limit_mm_per_prompt` is on the list
-  of ignored factors in `ModelConfig.compute_hash`). With images on, the model is called with embeddings
-  instead of token ids, so a graph compiled in text-only mode fails at the first run of the engine with
-  `'NoneType' object has no attribute 'size'`. Qwen Station therefore sets `VLLM_CACHE_ROOT` to
-  `cache/vllm-vision` below the engine folder when vision is on. The verified kernel tuning arrives there too,
-  because the seed patch writes to whatever path vLLM computes.
-- Memory: 0.86 GiB for the weights, up to 0.75 GiB while the largest image is read. With the context forced to
-  the same size as without vision, the card ran full, Windows paged GPU memory, and plain text got slower:
-  259 instead of 328 tok/s for code, 147 instead of 372 behind 33K tokens, the cold read of 33K tokens 20
-  instead of 4 seconds. With 1.7 GiB reserved the speed of text is unchanged.
+Select **Coding in system RAM** in Settings or pass `--qwen4-profile coding-ram`. This profile keeps the native 1,048,576-token window, one slot, NVFP4 attention keys and values, NVFP4 indexer keys, and the same weights. The initial read still comes from the model files. The server loads the entire n-gram embedding table and CPU expert weights into host memory at startup using `--load-mode none --lazy-mode off`. For NVFP4, the driver reported a 25.48 GiB CUDA host model buffer with 14 CPU expert layers. The active main and indexer KV buffers occupy 7.03 GiB on the 5090. The host prompt cache can grow to 24 GiB when switching between conversations. Allow room for the runtime, the operating system and other applications in addition to the model buffers.
 
-The DFlash2 drafter is text-only; vLLM says so at the start ("Embeddings from the target model will not be
-passed to the drafter") and falls back to drafting from the text alone. XQA stays the decode kernel.
+The Windows benchmark used a Ryzen 9 9950X3D, a single 32 GiB RTX 5090 and 248 GiB system RAM. `tools/bench_context.py --input-tokens 1015500 --seed 89` produced 1,015,516 formatted input tokens and reserved 32,768 output tokens. The cold request retrieved exact revision IDs at 7%, 51% and 93% of the input. The follow-up copied a Python function from 34% of the input, verified by comparing syntax trees. These timings start when the client sends the request to a ready server.
 
-**vLLM's start check on Linux** (2.1.1). vLLM checks at its start that `gpu_memory_utilization` times the card
-is free, even with `--kv-cache-memory-bytes`, where the value has no other use (the pool size is fixed, the memory
-profiling skipped). Under WSL nearly the whole card counts as free, so 0.92 always passed. On Linux the desktop's
-share counts: a NixOS user with 26.4 GiB free got "Free memory on device cuda:0 (25.85/31.41 GiB) on startup is
-less than desired GPU memory utilization (0.92, 28.9 GiB)" before anything was loaded. In Linux mode the launcher
-now asks for the share the preflight found free, less 1 GiB for what vLLM's own processes take first (the gap in
-that report was 0.55 GiB), at most 0.92. The same report showed the driver below `/run/opengl-driver/lib` on
-NixOS: the setup links libcuda from there, and serve.sh adds the folder to `LD_LIBRARY_PATH` and sets
-`TRITON_LIBCUDA_PATH`, as neither the loader nor Triton (which asks `ldconfig`) looks there by itself.
+| NVFP4 profile | CPU expert layers | Server startup | Cold request | Prefill | Decode near 1M | Same-slot follow-up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Coding | 17 | 7.6 s | 355.41 s | 2,874 tok/s | 26.1 tok/s | 2.91 s |
+| Coding in system RAM | 14 | 12.7 s | 264.47 s | 3,871 tok/s | 26.2 tok/s | 3.27 s |
 
-**Main session first** (`main_first`, `SUBAGENT_CTX`, patch-vllm-main-first.py; measured 2026-11-17). With
-several slots vLLM serves first come, first served: when the pool runs out, the request that came last is pushed
-out, and a new request waits until its whole prompt fits (`scheduler_reserve_full_isl`, on by default). For a
-coding agent that can be its orchestrator, while its subagents keep running. The setting turns that around:
+The RAM profile saved 90.94 seconds (25.6%) on the cold request. Both follow-ups reused 1,015,564 tokens. The weights had already been read during earlier benchmarks, so startup timings include the effect of the OS file cache. The GPU held the active KV cache in both cases.
 
-- A second served name, `qwen38-gittensor-dflash-subagent`, marks the subagents' requests; it is served always,
-  so a subagent setting that names it keeps working with the setting off. The frontend gives it priority 1
-  (`GenerateBaseServing._get_priority`), and `--scheduling-policy priority` lets vLLM push out the lowest
-  priority when a running request needs blocks.
-- vLLM pushes out only for requests that already run. The patch adds the case of a waiting main request: when it
-  finds no slot, or found no room for its blocks in the step before, the next step pushes out the subagent request
-  that came last, one per step. Within a step the running list is ordered by priority, so the main session's
-  prefill chunks come first.
-- vLLM checks `_request_blocks_can_be_freed` before it pushes a request out. With sessions in RAM (an offloading
-  connector) and async scheduling, the blocks of a request that ran in the step before are freed one step late,
-  and a request that decodes runs in every step, so that check never lets it go: the first version of the patch
-  with it never pushed anyone out, and the main session waited 114 s. The patch skips the check, since nothing
-  needs the blocks at once and `_preempt_request` defers their return itself, and waits while such deferred
-  blocks are still on their way back before it pushes out the next one.
-- The subagent model's context limit goes through the same check as `max_model_len`
-  (`build_tok_params` of chat completions, completions and responses), so a longer prompt gets the usual error.
-  Its size: the room beside a main session of the full context, from the calibration above (two fixed parts),
-  at least 65,536 tokens.
+For Q6_K (seed 57), the RAM profile completed a 1,015,512-token request in 401.31 s versus 579.00 s in the preceding release run. Both retrieved the three IDs and returned the adjacent function on the follow-up. For Q8_0 (seed 73), both checks passed at 1,015,417 input tokens, with 520.42 s in RAM versus 865.62 s in the previous release. These are separate runs of the corresponding seed and quantization. The measured CUDA host model buffers were 35.42 GiB for Q6_K and 45.47 GiB for Q8_0.
 
-Measured with a pool of 6.6 GiB (a desktop card), 2 slots: two writing subagents in both slots, a short main
-request got its first token after 0.1 instead of 25.4 s. A subagent of 59K tokens writing 6,000 tokens and a main
-request of 199K tokens that does not fit beside it: first token after 67 s (its own prefill) instead of 117 s; the
-subagent paused, came back with 1.3 GB from RAM (without RAM: read again, done 16 s later), no tracebacks.
-Not covered: the cached prefix of an idle main session is evicted like any other (LRU); protecting it would need
-a change to the block pool.
+In a separate 32,757-token test, moving the active KV buffers to system RAM with the same 14 CPU expert layers reduced decode from 71.4 to 4.6 tok/s. The request took 22.42 seconds with host KV and 6.12 seconds with GPU KV. Both returned the three revision IDs and the exact follow-up function.
 
-**An NVFP4 KV cache by default** (`kv_cache`, `KV_DTYPE=nvfp4`; FP8 as the setting; measured 2026-11-17). vLLM 0.32
-offers `--kv-cache-dtype nvfp4` for FlashInfer: keys and values in 4 bit with an FP8 scale per 16 values, so a
-token of an attention layer takes 0.5625 of its FP8 size. FlashInfer reads it for the prefill through its FA2
-path and, on SM12x only, with the XQA decode kernel; the start log says `decode_backend=xqa,
-kv_cache_dtype=torch.uint8`. The `turboquant` and `ultraquant` types run with Triton backends only and were not
-tried: without XQA the decode is much slower here.
+With a different 4,836-token conversation in the same slot between the cold request and the follow-up, the host prompt cache preserved 1,015,564 tokens in 7.10 GiB. Switching away spent 1.95 seconds on the cache update. Returning to the original conversation took 4.89 seconds including the restore and the correct Python response. This cache lives in the running server process.
 
-- Size. vLLM's "KV cache size" is its concurrency times the context, so it grows with the context for the same
-  pool: a pool of 5.78 GiB showed 201,850 tokens at a context of 131,072, 234,105 at 196,608 and 245,304 at
-  229,376. Per request that is 1.55 GiB fixed (the Mamba states, unchanged) and 59,500 tokens per GiB. The same
-  reading for FP8 gives 1.50 GiB and 32,560. Qwen Station keeps 1.62 GiB and 58,000 tokens per GiB for NVFP4. A
-  prompt of 99.5 percent of 262,144 tokens then filled the pool to 95 percent and was answered.
-- Speed, against FP8 (single runs): draft rounds per second 65 and 52 with a short prompt and behind 137K
-  tokens, against 65 and 54; tokens kept per round 6.8, 5.8 and 6.1 for reasoning (short, 33K, 137K) against
-  6.9, 6.4 and 6.1; reading 137K tokens cold 34.4 against 34 seconds; a session of 250K tokens decoded at 343
-  tok/s.
-- Recall: 8 and 16 codes hidden at spread depths of a 200K-token log and 16 in a 100K one came back complete,
-  with NVFP4 as with FP8.
-- What it gives: with the 28.6 GiB a desktop leaves free, the full context of 262,144 tokens instead of 131,072.
-- Several slots get a pool of all the VRAM the reserve leaves (`fit_context(fill=True)`), not one sized for a
-  single request of the context. With 30.4 GiB free that was 8.35 GiB, which vLLM reported as 1.39 times the
-  context. Two sessions of 149K tokens then ran at once without preemption; their prefills share the GPU (both
-  read after 79 s), and the one decoding while the other still reads gets about 20 tok/s. Sessions in RAM work
-  with 2 and 4 slots: 98 and 85 percent came back from RAM, the same answers.
+A separate 103,527-token repository edit benchmark changed a file near the start of the input. Appending a unified diff to the conversation and asking for the revised value took 0.67 seconds (103,528 cached tokens). Sending the edited snapshot as a new prefix took 27.52 seconds (13 cached tokens). Both returned the updated value.
 
-**Sessions in RAM, with a patch to vLLM's offloading** (`ram_cache_gib`, `KV_OFFLOAD_GIB`; off by default;
-measured 2026-11-17). The KV pool holds one large session. A second one pushes the first out of the GPU, and
-every switch between two sessions of 119K tokens then reads the prompt again: 27 seconds, 0 percent from the
-cache. vLLM's native CPU offloading (`--kv-offloading-size`) copies blocks that leave the pool to RAM and back.
+### Experimental QSA row lists
 
-- It needs `--enable-cumem-allocator`: vLLM refuses a KV connector together with
-  `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, which `serve.sh` sets. The RAM is taken at the start, as a
-  file in `/dev/shm` (24 GiB asked for, 25.8 GB taken, about 14 seconds longer to start). `serve.sh` leaves
-  the offloading off, with a warning in the log, when less than the asked size plus 8 GiB is free.
-- Without the drafter it works out of the box: two sessions of 149K tokens in turns, 1.1 to 1.2 seconds
-  instead of 40 for the second visit, 99 percent from the cache. But then the model decodes at 70 tok/s.
-- With the DFlash2 drafter, unpatched, nothing comes back: the blocks are written, every later visit still
-  reads the whole prompt, and `CPU_to_GPU` stays at 0. A lookup that printed its result per KV cache group
-  showed why. The model has nine groups here: six Mamba groups, two full-attention groups, and the drafter's
-  five layers as a sliding-window group (window 2,048 tokens, two chunks of 1,648).
-  1. `patch-vllm-eagle-group.py` flags the drafter's group as an "eagle group", and the offloading code treats
-     eagle groups as volatile: its lookup wants the window plus one more chunk in a row and stores next to
-     none of them. That group returned 0 hits, and one group with 0 makes the whole request a miss.
-  2. The Mamba groups hit only up to one chunk before the last full one, so the boundary a request is restored
-     at moves one chunk to the left. A sliding-window group stores only the chunks its window needs at the
-     last boundary, so the window for the boundary that is really used was missing.
-- `patch-vllm-offload-draft-window.py` changes both, for the method `dflash` only: for offloading the
-  drafter's group is a plain sliding-window group, and it stores every chunk as it is completed. The first
-  change alone was not enough. The drafter's KV of the newest chunk can be one speculation step stale when it
-  is stored; that can only lower how many draft tokens are kept right after a restore, because the model
-  verifies every draft.
-- With the patch: two sessions of 119K tokens in turns, 1.1 seconds to the first token instead of 26.5, with
-  117,008 of 118,928 tokens from RAM, the right code word from each document and the same answers as on the
-  first visit, 407 to 417 tok/s. Two conversations of 109K tokens that grow turn by turn, in turns: 1.0 second
-  per switch instead of 23, about 1,900 tokens read again each time. No preemptions, no errors. Two sessions
-  of 174K tokens with a context of 196,608: 1.8 seconds instead of 52. With 2 slots and 15 draft tokens, three
-  sessions of 59K tokens in turns: 0.6 seconds instead of 8.1. Copied back: 4.03 GB for 117,008 tokens.
-- `blocks_per_chunk` 2, which should have made the window fit into one chunk, changed nothing. Decode with
-  offloading on is within a few percent of the speed without (single runs: 372 to 417 against 417 to 437).
+A separate Windows build ported [the upstream QSA row-list change](https://github.com/ggml-org/llama.cpp/pull/33007) to the same b12977 CUDA runtime and NVFP4 kernels. At a microbatch of 2,048, the CUDA compute buffer fell from 7,695 to 3,579 MiB. This left room for eight more expert layers on the GPU. With six CPU expert layers, the build passed all 57 TOP_K_ROWS and 68 NVFP4 CUDA operator comparisons.
 
-**The OpenCode adapter runs as LoRA beside the model, with its own chat template** (setting "OpenCode adapter",
-a test option since 2026-11-20). vLLM 0.32.0 serves the LoRA adapter `harness-hub/Qwen3.8-27B-opencode-adapted`
-(rank 32 on q, k, v, o, gate, up and down; 16 attention layers and all 64 MLPs) on the NVFP4 target together with
-the DFlash2 drafter and the V2 model runner; nothing in vLLM blocks the combination, and the drafter leaves the
-target's LoRA out on purpose. Measured with the same context and KV pool: weights 18.54 instead of 18.02 GiB, CUDA
-graphs 0.35 instead of 0.38 GiB. Decode for code (a Python module with tests and a TypeScript class, 700 tokens,
-greedy, two runs each): 391 tok/s without LoRA; with LoRA 348 for the model and 278 for the adapter. The tokens
-kept per round stay at 6.0 to 6.2. A shell script with an explanation kept fewer tokens per round in every
-setup (3.2 to 4.4) and gave 201 to 233 tok/s, without a clear order.
+On the same single RTX 5090 and seed 89, the native 1,048,576-token window held 1,015,516 formatted input tokens. The cold request took 210.59 s, prefill reached 4,845 tok/s, and decode reached 70.7 tok/s. All three identifiers and the follow-up function matched. The follow-up took 1.42 s with 1,015,569 cached tokens. At 32,757 input tokens this configuration reached 8,592 tok/s prefill and 101.1 tok/s decode. The release packages use the regular b12977 runtime from the preceding section.
 
-The target's chat template (`qwen3.8-gittensor-safe-v2`) differs from the upstream template the adapter was
-trained with, in the system part (tool instructions) and in every assistant turn (the empty thinking block of
-earlier turns). Rendered side by side for an OpenCode conversation, no line of the tool part matched. vLLM has one
-template per server and none per LoRA, so `patch-vllm-adapter-template.py` picks the adapter's file for requests
-to its model name, and switches thinking off there unless the request asks for it. Checked 2026-11-20 on the
-running server through the prompt token ids of one-token requests: the model's own name keeps the target's
-template, the adapter's name gets the upstream one with the empty thinking block.
+### Basalt on one RTX 5090
 
-First check of the claim (one small task, so only a sign): OpenCode 2.3.2 in an isolated home fixed a slug
-function with a failing unit test three times per model, every run with the tests passing afterwards. The model
-at reasoning `medium`: 127 to 173 s, 49 to 64 requests, 18,680 to 26,126 generated tokens. The adapter: 34 to
-87 s, 13 to 36 requests, 2,953 to 9,084 generated tokens.
+Strata accelerates Qwen3.8-Flash-Next by keeping frequently routed MoE experts in a GPU cache and serving other experts from host memory. Its MTP draft layer proposes several tokens for the target to verify together. Its growing KV pool can borrow space from the expert cache as a conversation gets longer. All three techniques apply to Qwen4 through the Basalt runtime. The MTP on/off comparison below measures the effect on this model and hardware. [Strata engine details](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)
 
-Merging the adapter into the weights would avoid the slower decode, but needs the BF16 model (54 GB) and a new
-NVFP4 quantization, whose recipe for this checkpoint is not published.
+Station installs [Basalt 0.6.2](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) on demand and manages its lifecycle when you choose the Basalt model. The dashboard reports runtime, KV dtype, context, slot occupancy, token counters, draft acceptance and live rates. If you already run a compatible external Basalt server on the Station API port, Station can also attach to it. Its original launcher owns that external process.
 
-## Tried and dropped
+The Windows tests used the [calibrated Basalt pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187), SHA256 `48b940416767872aa20e604afdbbb42eab41c8ad4381d96a36045d8ebc98410a`. Its routed experts use NVFP4. The Q8_0 n-gram embedding table occupies 20.3 GiB in system RAM. Attention K and V use native NVFP4. The additional sparse-attention indexer stores pooled FP32 keys. Basalt's native NVFP4 append/gather parity and QSA top-k tests passed on GPU 0.
 
-- **B12X** (`b12x` 1.5.1, the version vLLM 0.32 pins; measured 2026-11-17 in rounds per second, which do not
-  depend on the text: 65 with a short prompt, 62 behind 33K and 54.5 behind 137K tokens as the baseline).
-  - As attention backend it is not released for hybrid models: vLLM aligns the KV storage block to the Mamba
-    page (1,664 tokens) and B12X accepts only 64 or 128. With the two checks relaxed to "a multiple of 64" and
-    `--kernel-config.enable_cutedsl_warmup false` (the warmup of this version pair fails with
-    `'Tensor' object has no attribute 'fake_mode'`) it runs and keeps the same tokens per round. Reading a long
-    context gets faster: 9,838 against 9,188 tok/s for 33K tokens, 4,761 against 4,057 tok/s for 137K (29 instead
-    of 34 seconds). Decode gets slower behind long contexts: 57 against 62 rounds per second at 33K, 49.5 against
-    54.5 at 137K. XQA stays the better decode kernel, and a backend can only be chosen per layer group, not
-    separately for prefill and decode.
-  - Its NVFP4 linear kernels bring nothing: `--linear-backend flashinfer_b12x` 64 and 53.6 rounds per second
-    (short, 137K), the native kernel (`--kernel-config.linear_backend_per_quant.nvfp4_w4a4 b12x`) 62 and 52.8,
-    against 65 and 54.5 with FlashInfer's CUTLASS kernel and the verified tuning. `--linear-backend b12x` for
-    everything fails at the drafter's FP8 layers, and `flashinfer_cutedsl` picks a W4A16 kernel and runs out of
-    memory.
-- **DSpark drafter** (`gittensor-model-hub/Qwen3.8-27B-DSpark-NVFP4`, trained against this very checkpoint). vLLM
-  0.32 has its own DSpark code and loads the drafter once the exclude patterns in its `hf_quant_config.json` start
-  with `*` (vLLM prefixes the layer names with `model.`, so `markov_head*` matches nothing and the unquantized
-  heads are built as NVFP4). It keeps fewer tokens per round than DFlash2 on every kind of text: prose 1.9
-  against 2.5, code 3.7 against 5.0, reasoning 5.3 against 6.9; in tok/s 122, 237 and 342 against 155, 302 and
-  424. More draft tokens do not help it, and neither does reasoning effort `low`.
+With the Basalt CLI and converted pack installed, the corresponding single-GPU launch is
 
-- **NVFP4 KV cache.** Loads only with the drafter's layers excluded, and then the prefix cache is unusable
-  (block sizes 2,912 and 816 tokens only meet every 148,512 tokens).
-- **vLLM 0.33.0.** Runs after pointing the drafter's attention to the Triton backend (on XQA its acceptance
-  length falls from 4.5 to 3.0), but brings no speed gain over 0.32.0.
-- **MTP head instead of the drafter.** 119 to 126 tok/s, less than half.
-- **Unsloth's NVFP4 build as target.** Works with the same drafter, 242 to 274 tok/s, but its weights take
-  4.3 GiB more, which limits the context to about 82K tokens. Available as the preset `unsloth-82k`.
-  Unsloth's Dynamic 3.1 quants exist as GGUF only, which vLLM cannot load.
+```sh
+basalt serve Qwen4-35B-A3B-NVFP4.basalt --alias qwen4-35b-a3b-nvfp4 --host 127.0.0.1 --port 8000 --gpu 0 --max-running 1 --max-context 1048576 --kv nvfp4 --spec 8 --ple-io ram --resident-experts --vram-reserve-mib 1024 --vision dynamic
+```
 
-## Reference numbers
+All rows below used the same 1,015,516 formatted input tokens, seed 89, one request, a 32,768-token output budget, and one RTX 5090. The output lengths differ by runtime and configuration. Decode rates describe the revision-ID answer.
 
-Fresh installation with the release exe, first start, 2026-11-17, context limit 163,840 tokens (28.1 GiB free
-at start):
+After the full-context GPU-KV/MTP run and its follow-up, `nvidia-smi` reported 31,111 MiB (30.38 GiB) used on the RTX 5090 and 0 MiB on the second card. This is a whole-card sample after the requests. Basalt's logs reported 20.3 GiB for the RAM embedding table and about 17.5 GiB for resident host experts. These figures exclude additional process and OS buffers. With 65,536 GPU-resident KV cells and the rest streamed from RAM, the corresponding post-request GPU sample was 25,234 MiB (24.64 GiB).
 
-| Run | Prompt tokens | TTFT | Prefill | Decode |
-|---|---|---|---|---|
-| short | 141 | 0.11 to 0.14 s | | 296 to 323 tok/s |
-| 33K cold | 33,075 | 3.8 s | 8,755 tok/s | 288 tok/s |
-| 33K warm (31,312 cached) | 33,075 | 0.48 s | | 280 tok/s |
-| 129K cold | 128,775 | 30.8 s | 4,181 tok/s | 223 tok/s |
-| 129K warm (126,896 cached) | 128,775 | 0.97 s | | 204 to 260 tok/s |
+| Runtime | Cold request | Prefill | Decode | Three exact IDs | Exact function |
+| --- | ---: | ---: | ---: | :---: | :---: |
+| Station Coding in system RAM | 264.47 s | 3,871 tok/s | 26.2 tok/s | Yes | Yes |
+| Station experimental QSA row lists | 210.59 s | 4,845 tok/s | 70.7 tok/s | Yes | Yes |
+| Basalt NVFP4, GPU KV, MTP off | 110.99 s | 9,201 tok/s | 137.4 tok/s | Yes | No |
+| Basalt NVFP4, GPU KV, MTP 8 | 111.64 s | 9,182 tok/s | 302.3 tok/s | Yes | No |
+| Basalt NVFP4, KV streamed from RAM, 65,536 GPU-resident cells, MTP 8 | 114.53 s | 8,947 tok/s | 254.7 tok/s | Yes | No |
 
-A second run in the same installation gave 287 to 297 tok/s short and 231 to 305 tok/s at 129K: the spread
-between runs is about 10 %.
+At 32,757 input tokens, GPU KV with MTP 8 reached 606.7 tok/s versus 278.6 tok/s with MTP off. Both returned the exact function. At full depth the GPU-KV/MTP run copied constants from function 5106 into function 5146. With dynamic vision enabled, the same full-depth run reached 304.3 tok/s. Giving the exact file path, delimiting the file with its neighbors, and enabling low reasoning effort each still produced incorrect constants on this seed. A second seed (41) returned all three IDs from 1,015,436 input tokens in 111.88 s. Its plain function lookup and exact-path lookup both failed. The exact-path lookup with low reasoning effort returned the correct function on this second seed. The regular NVFP4 Coding and Coding in system RAM profiles keep using the Station runtime.
 
-Native Linux mode (release file 1.1.0, Ubuntu 24.04 inside WSL 2, user without root rights), 2026-11-17, context
-limit 196,608 tokens: 272 to 346 tok/s short, 261 to 292 tok/s at 33K, 203 to 211 tok/s at 129K. Setup 381 seconds,
-28 GB on disk, first start 199 seconds, second start 81 seconds.
+In a separate agent workflow with the installed Station monitoring Basalt, a client sent a 1,015,009-token request. The model called `read_file` with the correct path. The client read the file from disk and the follow-up reproduced the function with an exact Python syntax tree. Changing `tool_choice` from `required` to `none` between turns gave zero cached tokens and a second 110.7 s prefill. Keeping the same tool schema and `tool_choice=auto` on both turns produced the correct call and the exact function again. After the initial 110.3 s prefill, the follow-up reused 1,015,027 of 1,015,078 input tokens and returned all 44 output tokens in 0.265 s.
 
-The AppImage of 1.3.0 in a fresh Ubuntu 24.04 inside WSL 2, 2026-11-17, context limit 262,144 tokens: setup 364
-seconds, first start 154 seconds, a later start 44 seconds. Short prompts: 162 tok/s for prose, 320 for code, 423
-for reasoning, at 65 rounds per second.
+### Basalt agent runtime for Windows and Linux
 
-Setup time on a 35 MB/s connection: 446 seconds from the click to a complete installation (model download 17.9 GB
-included), 31 GB on disk afterwards. First start: 166 seconds. Later starts: 47 to 80 seconds.
+Starting with q27.16, a new installation selects Qwen4 35B A3B (Basalt NVFP4). A saved model selection takes precedence, and `--weights` overrides it for the current launch.
+
+Starting with q27.17, the Windows installer and Linux AppImage no longer embed the ~450 MB Qwen4 `llama.cpp` + CUDA 13.5 archives. Instead, Station downloads and SHA256-verifies the pinned `llama.cpp` + CUDA 13.5 runtime and the [Basalt runtime for the selected platform](https://github.com/mfgAkilae/QwenStation/releases/tag/runtime-basalt-0.6.2-station1) on first Qwen4 use. The Windows Basalt archive is 86 MB and includes its Python interpreter; the 82 MB Linux archive uses the AppImage interpreter. Both include the Basalt executables, Python dependencies and licenses. Existing installed runtimes are reused without re-downloading.
+
+1. Open the Windows app or Linux AppImage. Click **Qwen4 35B A3B (Basalt NVFP4)**. Station reuses an installed runtime from q27.14 or downloads it and verifies its SHA256 before installation. It looks for the [calibrated model pack](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt/tree/82f9c4ad6810cf1fea32dc97f7853e3412e8e187) in the model directory. If missing, Station downloads the 45.37 GB pack automatically, verifies SHA256 and starts the server. Subsequent starts with the installed runtime and model work offline.
+2. Connect clients to `http://127.0.0.1:8000/v1` using `qwen4-35b-a3b-nvfp4`. Start and stop the managed engine from Station.
+3. For parallel agents, choose **Settings → Quick setup → Multi-Agent** and save. You can also choose one to four slots explicitly. **Basalt weight placement** defaults to Auto. At 48 GiB or more of available system RAM the launcher selects RAM for the 20.3 GiB embedding table and requests resident experts. With less available RAM it streams the table from SSD. The active attention KV pool stays on the GPU. Manual RAM and SSD settings override the automatic choice. Station also reads physical free VRAM before launch. On a busy GPU it caps the expert cache, leaving 6 GiB for the other model allocations, startup KV pages and working buffers. With partial residency Station uses Basalt's fixed expert execution path. In a Windows test the default hybrid path returned repeated exclamation marks despite a successful load. Basalt can lend expert-cache space to an expanding KV pool.
+
+**Context and scheduling.** In native Coding with agent slots, llama.cpp shares one unified 1,048,576-token NVFP4 KV pool across the configured slots. In Basalt each request has a 1,048,576-token limit and the runtime adjusts the aggregate KV ceiling to available memory. All four slots accept the same model ID with equal scheduling priority. Long prefills can delay active decodes. Four busy slots queue the next request. The main session and its workers share model weights.
+
+The Windows installer and Linux AppImage (Ubuntu 26.04 under WSL2) each attached to the matching Basalt runtime with an empty native model directory on one RTX 5090. Five independent requests returned their own revision IDs with four slots. The long-context Linux run used a prompt of 1,009,722 tokens. Its follow-up reused 1,009,717 cached tokens and decoded alongside three workers. Each worker produced 1,200 output tokens. The dashboard reported four active slots.
+
+The packaged native engine also returned all five request IDs with four slots active. Windows covered Q4_K_M, Q6_K, Q8_0 and NVFP4. Linux under WSL2 covered NVFP4.
+
+From the Station checkout, run `python tools/check_agent_slots.py` against the default local model API. The check sends five independent conversations, measures concurrent activity through `/slots`, and verifies each response contains its own ID. Pass `--slots` if you selected two or three slots.
+
+### Rebuilding the Basalt binaries for packaging
+
+Use the [pinned Basalt source](https://github.com/jesdga95/basalt/tree/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694) and its build prerequisites with CUDA 13.5. Configure CMake with `-DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120a-real -DBASALT_MODELS=qwen4exp`, then build targets `basalt basalt-bench basalt-probe basalt-vision`. Run the following in the Station checkout, replacing the platform with `windows-x64` for the Windows build.
+
+```sh
+python packaging/pack-basalt-runtime.py --root /path/to/built/basalt --platform linux-x64 --tag v0.6.2-4dbca9ce --out dist
+```
+
+To assemble the downloadable runtime with its Python dependencies, run `python packaging/bundle-runtimes.py linux --basalt` or use `windows --basalt` after preparing the Windows q27 archive. Publish a new runtime build under its own tag and pin its archive digests in Station.
+
+### Throughput profile
+
+The table shows
+single-request performance with two slots configured, vision enabled, NVFP4 keys and values and Flash Attention.
+Decode is the median of three greedy completions of up to 192 tokens for each short prompt from
+`tools/bench.py`. The reasoning workload is a reasoning problem with thinking disabled, the same setting as
+the code and prose workloads. Prefill uses a separate 4,904-token code prompt. VRAM is the highest
+`nvidia-smi` reading sampled after a request, including the desktop. Rates depend on CPU memory bandwidth,
+context length and the output being generated.
+
+| Quant | CPU expert layers / 40 | MTP draft tokens | Context per slot (2 slots) | Code tok/s | Prose tok/s | Reasoning tok/s | Prefill tok/s | Sampled VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | 0 | 2 | 65,536 | 257 | 196 | 261 | 7,196 | 27.7 GiB |
+| Q6_K | 7 | 1 | 32,768 | 128 | 111 | 137 | 2,128 | 28.6 GiB |
+| Q8_0 | 15 | 1 | 32,768 | 79 | 62 | 80 | 859 | 28.7 GiB |
+| NVFP4 | 0 | 2 | 65,536 | 222 | 179 | 240 | 7,070 | 25.9 GiB |
+
+A single slot receives the entire context pool. Q4 uses the GPU for every expert and the vision projector.
+Q6 and Q8 use eight CPU threads and run the projector on the CPU to leave more VRAM for GPU experts. NVFP4 keeps all experts on the GPU and runs the projector on the CPU. The MTP head uses NVFP4 for its own keys and values.
+All four use memory-mapped n-gram embeddings. The backing tensor occupies 13.1 GiB for Q4 and 20.3 GiB
+for Q6/Q8. NVFP4 maps a separate 19.1 GiB FP8 table. The OS caches pages in RAM as needed. CPU expert tensors occupy about
+4.3 GiB for Q6 and 12.0 GiB for Q8, in addition to the n-gram table and runtime buffers.
+
+The Windows tests sent concurrent chat requests, called a structured tool, described an image and retrieved a
+code from 27,550 input tokens. With Q4, two simultaneous Throughput requests retrieved their separate codes from more than 50,000 input tokens each.
+To measure a local installation with the same prompt classes and streaming output, run:
+
+```sh
+python tools/bench.py --model qwen4-35b-a3b --contexts 0 --repeats 3 --max-tokens 192 --temperature 0 --reasoning-effort none --markdown
+```
+
+### Building the Qwen4 CUDA runtime
+
+Gemma Station uses the NVFP4 KV implementation from the [llama.cpp CUDA branch](https://github.com/mfgAkilae/llama.cpp/commit/37a5a71370be05b2a4885865227defa77014d14f). The Station runtime ports those changes to [upstream b12977](https://github.com/ggml-org/llama.cpp/releases/tag/b12977) for Qwen4. The additional GET_ROWS kernel gathers quantized indexer keys on the GPU. Its two Qwen4-shaped tests exercise full row-index tensors and offset views against the CPU implementation. On the RTX 5090, each native build passed 10 GET_ROWS, 13 SET_ROWS and 45 Flash Attention GPU comparisons.
+
+Use CUDA 13.5, CMake and Ninja. Windows uses a Visual Studio 2022 x64 developer prompt. Linux uses GCC in the NVIDIA CUDA 13.5 Ubuntu 24.04 development image. From the Qwen Station checkout, run the following commands in a shell with the compiler and CUDA toolkit on PATH:
+
+```sh
+git clone --branch b12977 --depth 1 https://github.com/ggml-org/llama.cpp.git llama-src
+git -C llama-src fetch --depth 3 https://github.com/mfgAkilae/llama.cpp.git 37a5a71370be05b2a4885865227defa77014d14f
+git -C llama-src cherry-pick -n 41d0b03e566b5a1d94a087c6313863ba00fae9c3 37a5a71370be05b2a4885865227defa77014d14f
+git -C llama-src apply ../packaging/qwen4-nvfp4-getrows.patch
+cmake -S llama-src -B llama-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120a-real -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF "-DGGML_CUDA_FA_QUANTS=nvfp4-nvfp4;f16-f16;bf16-bf16;q8_0-q8_0;q8_0-q4_0" -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF
+cmake --build llama-build --target llama-server test-backend-ops --parallel
+llama-build/bin/test-backend-ops test -b CUDA0 -o GET_ROWS,SET_ROWS,FLASH_ATTN_EXT -p nvfp4
+```
+
+The single-GPU Linux build disables NCCL so the backend loads on hosts with the NVIDIA driver and the bundled CUDA runtime.
+
+Package the native build with `python packaging/pack-qwen4-runtime.py llama-src llama-build/bin dist/llama-b12977-nvfp4kv-win-x64.zip --msvc-redist "<VS>/VC/Redist/MSVC/<version>/x64"` on Windows. Use `dist/llama-b12977-nvfp4kv-linux-x64.tar.gz` on Linux. Station verifies the SHA256 of the native bundle and its upstream CUDA redistributables before installing them together. On the target Linux host, run the installed server with `--list-devices` and its directory on `LD_LIBRARY_PATH`. The RTX 5090 must appear before starting a model.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark for a running Qwen Station (or any OpenAI-compatible server with vLLM's /metrics).
+"""Benchmark for a running Qwen Station with vLLM or llama.cpp metrics.
 
 Fixed prompts in three classes, because speculative decoding depends on what the model writes:
   prose      an essay in plain sentences
@@ -74,15 +74,19 @@ def synthetic_module(functions: int) -> str:
         f"def helper_{i}(value):\n    # utility {i}\n    return (value * {i} + {i % 7}) % 9973\n" for i in range(functions))
 
 
-def counters(base: str) -> tuple[dict[str, float], dict[int, float]]:
-    text = OPENER.open(f"{base}/metrics", timeout=10).read().decode()
+def counters(base: str, api_key: str = "") -> tuple[dict[str, float], dict[int, float]]:
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    with OPENER.open(urllib.request.Request(f"{base}/metrics", headers=headers), timeout=10) as response:
+        text = response.read().decode()
     totals = {name: 0.0 for name in METRICS}
     positions: dict[int, float] = {}
     for line in text.splitlines():
-        match = re.match(r"^([a-z_:]+)\{([^}]*)\}\s+(\S+)$", line)
+        match = re.match(r"^([a-z_:]+)(?:\{([^}]*)\})?\s+(\S+)$", line)
         if not match:
             continue
-        name, labels, value = match.group(1), match.group(2), float(match.group(3))
+        name, labels, value = match.group(1), match.group(2) or "", float(match.group(3))
+        if name.startswith("llamacpp:spec_decode_"):
+            name = "vllm:" + name.split(":", 1)[1]
         if name in totals:
             totals[name] += value
         elif name == PER_POSITION:
@@ -99,7 +103,7 @@ def run(args: argparse.Namespace, name: str, kind: str, prompt: str, max_tokens:
         body["reasoning_effort"] = args.reasoning_effort
     headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {args.api_key}"} if args.api_key else {})}
     request = urllib.request.Request(f"{args.base}/v1/chat/completions", data=json.dumps(body).encode(), headers=headers)
-    before, positions_before = counters(args.base)
+    before, positions_before = counters(args.base, args.api_key)
     started = time.perf_counter()
     first = last = None
     usage = None
@@ -115,7 +119,7 @@ def run(args: argparse.Namespace, name: str, kind: str, prompt: str, max_tokens:
                 if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or delta.get("tool_calls"):
                     last = time.perf_counter()
                     first = first or last
-    after, positions_after = counters(args.base)
+    after, positions_after = counters(args.base, args.api_key)
     drafts = after[METRICS[0]] - before[METRICS[0]]
     draft_tokens = after[METRICS[1]] - before[METRICS[1]]
     accepted = after[METRICS[2]] - before[METRICS[2]]
@@ -180,7 +184,7 @@ def markdown(summary: list[dict]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="http://127.0.0.1:8000", help="server root, without /v1")
-    parser.add_argument("--model", default="qwen38-gittensor-dflash")
+    parser.add_argument("--model", help="Model ID (default: the first model served by Station)")
     parser.add_argument("--api-key", default=os.environ.get("QWEN_API_KEY", ""),
                         help="the API key, if the settings have one (default: the variable QWEN_API_KEY)")
     parser.add_argument("--label", default="", help="a name for this run, stored in the result")
@@ -192,7 +196,7 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=3, help="repeats of every short prompt")
     parser.add_argument("--max-tokens", type=int, default=768)
     parser.add_argument("--temperature", type=float, default=0.0, help="0 is greedy")
-    parser.add_argument("--reasoning-effort", default="", help="low, medium or xhigh; empty keeps the server default")
+    parser.add_argument("--reasoning-effort", default="", help="server-supported reasoning effort (Qwen4: none, low, high, xhigh); empty uses the server default")
     args = parser.parse_args()
     nonce = uuid.uuid4().hex
     classes = [name for name in args.classes.split(",") if name]
@@ -200,6 +204,13 @@ def main() -> int:
         if name not in PROMPTS:
             parser.error(f"unknown class {name}")
     contexts = [int(value) for value in args.contexts.split(",") if value]
+    if not args.model:
+        headers = {"Authorization": f"Bearer {args.api_key}"} if args.api_key else {}
+        with OPENER.open(urllib.request.Request(f"{args.base}/v1/models", headers=headers), timeout=10) as response:
+            models = json.load(response)["data"]
+        if not models:
+            parser.error("No model is running in Station.")
+        args.model = models[0]["id"]
     rows = []
     print(f"=== {args.label or args.base}", flush=True)
     run(args, "warmup", "warmup", "Reply with OK.", 16)

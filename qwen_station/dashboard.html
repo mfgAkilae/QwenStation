@@ -8,10 +8,11 @@
 <style>
 :root {
   color-scheme: dark;
-  --bg: #0d1f26; --panel: #132a33; --panel-2: #1a3540; --line: #274855;
-  --ink: #eaf3f4; --ink-2: #a8c0c6; --ink-3: #7f9aa2;
-  --data: #5cc8d6; --data-soft: rgba(92, 200, 214, .15); --grid: rgba(168, 192, 198, .16);
-  --good: #45c486; --warn: #e2a93b; --bad: #f07672;
+  --bg: #0b1920; --panel: #11242d; --panel-2: #17303b; --line: rgba(138, 186, 198, .18); --line-strong: rgba(138, 186, 198, .32);
+  --ink: #ecf5f6; --ink-2: #9db7be; --ink-3: #6f8d96;
+  --data: #5cc8d6; --data-soft: rgba(92, 200, 214, .14); --grid: rgba(168, 192, 198, .14);
+  --good: #45c486; --good-soft: rgba(69, 196, 134, .15); --warn: #e2a93b; --warn-soft: rgba(226, 169, 59, .14); --bad: #f07672;
+  --sub: #a78bfa; --sub-soft: rgba(167, 139, 250, .15);
   --display: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", sans-serif;
   --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
@@ -19,276 +20,452 @@
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --bg: #e6eeee; --panel: #fbfdfd; --panel-2: #eef4f4; --line: #cbd9da;
-    --ink: #0f2a32; --ink-2: #3d5a62; --ink-3: #5d7a83;
-    --data: #0e7c8b; --data-soft: rgba(14, 124, 139, .12); --grid: rgba(15, 42, 50, .12);
-    --good: #18844d; --warn: #9a6200; --bad: #c23b38;
+    --bg: #edf3f4; --panel: #fcfefe; --panel-2: #eff5f6; --line: rgba(15, 42, 50, .12); --line-strong: rgba(15, 42, 50, .24);
+    --ink: #0f2a32; --ink-2: #436068; --ink-3: #66828b;
+    --data: #0e7c8b; --data-soft: rgba(14, 124, 139, .11); --grid: rgba(15, 42, 50, .10);
+    --good: #18844d; --good-soft: rgba(24, 132, 77, .12); --warn: #9a6200; --warn-soft: rgba(154, 98, 0, .12); --bad: #c23b38;
+    --sub: #6d28d9; --sub-soft: rgba(109, 40, 217, .11);
   }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--body); -webkit-font-smoothing: antialiased; }
-h1, h2, p { margin: 0; }
+h1, h2, h3, h4, p { margin: 0; }
 button, select { font: inherit; color: inherit; }
 .num { font-family: var(--display); font-variant-numeric: tabular-nums; font-stretch: 90%; }
-.wrap { max-width: 1480px; margin: 0 auto; padding: 18px 22px 28px; }
+.wrap { max-width: 1320px; margin: 0 auto; padding: 16px 20px 28px; display: grid; gap: 12px; }
 
 /* ---- header ---- */
-.top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 14px 22px; }
-.top .status { white-space: nowrap; }
-.ident h1 { font: 600 27px/1.05 var(--display); letter-spacing: .01em; font-stretch: 88%; }
-.ident p { color: var(--ink-2); font-size: 13px; margin-top: 3px; }
-.status { display: flex; align-items: center; gap: 9px; padding: 7px 14px 7px 11px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }
-.status svg { width: 16px; height: 16px; flex: none; }
-.status strong { font: 600 15px var(--display); }
-.status span { color: var(--ink-2); font-size: 13px; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.ident { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.ident h1 { font: 600 24px/1.05 var(--display); letter-spacing: .01em; font-stretch: 88%; }
+.meta { color: var(--ink-3); font-size: 13px; white-space: nowrap; }
+.chip { font-size: 12px; color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.chip.accent { color: var(--data); border-color: rgba(92, 200, 214, .35); background: var(--data-soft); }
+.chip.good { color: var(--good); border-color: rgba(69, 196, 134, .35); background: var(--good-soft); }
+.chip.warn { color: var(--warn); border-color: rgba(226, 169, 59, .38); background: var(--warn-soft); }
+.chip.sub { color: var(--sub); border-color: rgba(167, 139, 250, .38); background: var(--sub-soft); }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.status { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); white-space: nowrap; }
+.status svg { width: 15px; height: 15px; flex: none; }
+.status strong { font: 600 14px var(--display); }
+.status span { color: var(--ink-2); font-size: 12.5px; }
 .status[data-tone="good"] svg { color: var(--good); }
-.status[data-tone="busy"] svg { color: var(--data); }
+.status[data-tone="busy"] svg { color: var(--data); animation: spin 1.6s linear infinite; }
 .status[data-tone="warn"] svg { color: var(--warn); }
 .status[data-tone="bad"] svg { color: var(--bad); }
 .status[data-tone="off"] svg { color: var(--ink-3); }
-.status[data-tone="busy"] svg { animation: spin 1.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.controls { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
-select, .btn { height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); padding: 0 12px; cursor: pointer; }
+
+select, .btn { height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); padding: 0 12px; cursor: pointer; transition: border-color .12s, background .12s; }
 select:disabled { opacity: .55; cursor: not-allowed; }
-.btn.primary { background: var(--data); border-color: var(--data); color: #06222a; font-weight: 600; }
+.btn.primary { background: var(--data); border-color: var(--data); color: #052028; font-weight: 600; }
 @media (prefers-color-scheme: light) { .btn.primary { color: #fff; } }
 .btn.danger { border-color: var(--bad); color: var(--bad); }
-.btn:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--ink-3); }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); padding: 0 10px; }
+.btn.ghost:hover:not(:disabled) { background: var(--panel); color: var(--ink); border-color: var(--line); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.btn:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--line-strong); }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.07); }
 .btn:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--data); outline-offset: 2px; }
 
-.endpoint { margin: 14px 0 16px; display: flex; flex-wrap: wrap; gap: 8px 26px; align-items: center; padding: 9px 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--ink-2); font-size: 13px; }
-.endpoint code { font: 13px var(--mono); color: var(--ink); user-select: all; }
+/* ---- compact connection strip ---- */
+.endpoint { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; padding: 8px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: var(--ink-3); font-size: 12.5px; transition: opacity .2s; }
+.endpoint[data-idle="true"] { opacity: .72; }
+.endpoint .item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.endpoint code { font: 12.5px var(--mono); color: var(--ink); user-select: all; }
+.endpoint .push { margin-left: auto; }
 #keyHint { user-select: none; }
-.copy { border: 0; background: none; color: var(--data); cursor: pointer; padding: 2px 4px; font-size: 12.5px; border-radius: 4px; }
-.copy:hover { text-decoration: underline; }
+.copy { border: 0; background: none; color: var(--data); cursor: pointer; padding: 2px 5px; font-size: 12px; border-radius: 4px; }
+.copy:hover { background: var(--data-soft); }
+.mock { color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: 1px 7px; font-size: 12px; }
 
-/* ---- layout ---- */
-.grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1.9fr) minmax(300px, 1fr); }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; min-width: 0; }
+/* ---- notices & banners ---- */
+.warnline { display: flex; gap: 9px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--warn); background: rgba(226, 169, 59, .08); color: var(--ink); font-size: 13px; }
+.warnline svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 2px; }
+.banner { display: none; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--bad); color: var(--bad); background: var(--panel); font-size: 13px; }
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(92, 200, 214, .42); background: var(--data-soft); font-size: 13px; }
+.update-banner[data-tone="bad"] { border-color: var(--bad); background: var(--panel); }
+.update-main { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.update-main b { font: 600 13.5px var(--display); color: var(--ink); }
+.update-main span { color: var(--ink-2); font-size: 12px; }
+.update-main a { color: var(--data); text-decoration: none; margin-left: 6px; font-weight: 500; }
+.update-main a:hover { text-decoration: underline; }
+.update-prog { margin-top: 4px; max-width: 360px; }
+.update-prog .meter { margin: 0; height: 6px; }
+.update-actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+
+/* ---- grid & panels ---- */
+.grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 15px 18px; min-width: 0; }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .panel h2 { font: 600 15px var(--display); letter-spacing: .01em; }
-.panel .hint { color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+.panel .hint { color: var(--ink-3); font-size: 12.5px; }
 .span2 { grid-column: 1 / -1; }
+.two-col { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+.ops-col { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
 
 /* ---- hero ---- */
-.hero { min-height: 318px; display: flex; flex-direction: column; }
-.readout { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
-.readout .big { font: 600 64px/.9 var(--display); font-variant-numeric: tabular-nums; font-stretch: 86%; }
-.readout .unit { font: 500 19px var(--display); color: var(--ink-2); padding-bottom: 6px; }
-.readout .activity { margin-left: auto; text-align: right; color: var(--ink-2); font-size: 13px; padding-bottom: 6px; max-width: 46%; }
-.readout .activity b { display: block; color: var(--ink); font: 600 15px var(--display); }
+.hero { min-height: 274px; display: flex; flex-direction: column; }
+.readout { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.readout .big { font: 600 58px/.88 var(--display); font-variant-numeric: tabular-nums; font-stretch: 86%; }
+.readout .unit { font: 500 17px var(--display); color: var(--ink-2); padding-bottom: 5px; }
+.readout .submetric { font: 500 13px var(--display); color: var(--ink-2); padding-bottom: 6px; padding-left: 4px; }
+.readout .submetric b { color: var(--ink); font-weight: 600; }
+.readout .activity { margin-left: auto; text-align: right; color: var(--ink-2); font-size: 12.5px; padding-bottom: 4px; max-width: 48%; }
+.readout .activity b { display: block; color: var(--ink); font: 600 14px var(--display); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.seg button { border: 0; background: none; padding: 4px 10px; font-size: 12.5px; cursor: pointer; color: var(--ink-2); }
+.seg button { border: 0; background: none; padding: 3px 9px; font-size: 12px; cursor: pointer; color: var(--ink-2); }
 .seg button[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); font-weight: 600; }
-.chart-head { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 4px; color: var(--ink-3); font-size: 12.5px; }
-.chart { position: relative; flex: 1; min-height: 170px; }
+.chart-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 12px 0 4px; color: var(--ink-3); font-size: 12px; flex-wrap: wrap; }
+.chart-tools { display: flex; gap: 8px; align-items: center; }
+.chart { position: relative; height: 168px; flex: none; }
 .chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .chart text { fill: var(--ink-3); font: 11px var(--body); }
-.tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; box-shadow: 0 6px 18px rgba(0, 0, 0, .28); white-space: nowrap; display: none; }
+.tip { position: fixed; z-index: 20; pointer-events: none; background: var(--panel-2); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; box-shadow: 0 8px 22px rgba(0, 0, 0, .35); white-space: nowrap; display: none; }
 .tip b { font: 600 14px var(--display); font-variant-numeric: tabular-nums; }
 .tip span { color: var(--ink-2); display: block; }
 
-/* startup ladder and notices share the hero */
+/* startup / setup / notice states in hero */
 .ladder-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
-.ladder-head .big { font: 600 40px/1 var(--display); font-variant-numeric: tabular-nums; }
-.ladder-head span { color: var(--ink-2); }
+.ladder-head .big { font: 600 38px/1 var(--display); font-variant-numeric: tabular-nums; }
+.ladder-head span { color: var(--ink-2); font-size: 13px; }
 .overall { height: 6px; border-radius: 3px; background: var(--panel-2); margin: 12px 0 14px; overflow: hidden; }
 .overall i { display: block; height: 100%; background: var(--data); border-radius: 3px; transition: width .9s linear; }
-.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
-.steps li { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; color: var(--ink-3); }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.steps li { display: grid; grid-template-columns: 20px 1fr auto; gap: 10px; align-items: center; color: var(--ink-3); font-size: 13.5px; }
 .steps li[data-s="active"] { color: var(--ink); font-weight: 600; }
 .steps li[data-s="done"] { color: var(--ink-2); }
-.steps svg { width: 16px; height: 16px; }
+.steps svg { width: 15px; height: 15px; }
 .steps li[data-s="done"] svg { color: var(--good); }
 .steps li[data-s="active"] svg { color: var(--data); animation: spin 1.6s linear infinite; }
-.steps .t { font-family: var(--display); font-variant-numeric: tabular-nums; font-weight: 400; font-size: 13px; }
-.lastline { margin-top: auto; padding-top: 12px; font: 12px var(--mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.notice { margin: auto 0; max-width: 760px; }
-.notice h2 { font: 600 26px/1.15 var(--display); }
-.notice p { color: var(--ink-2); margin-top: 8px; font-size: 14.5px; }
-.notice pre { margin: 12px 0 0; padding: 10px 12px; background: var(--panel-2); border-radius: 8px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 110px; overflow: auto; color: var(--ink-2); }
+.steps .t { font-family: var(--display); font-variant-numeric: tabular-nums; font-weight: 400; font-size: 12.5px; }
+.lastline { margin-top: auto; padding-top: 10px; font: 12px var(--mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notice { margin: auto 0; max-width: 720px; }
+.notice h2 { font: 600 22px/1.15 var(--display); }
+.notice p { color: var(--ink-2); margin-top: 6px; font-size: 13.5px; }
+.notice pre { margin: 10px 0 0; padding: 9px 12px; background: var(--panel-2); border-radius: 8px; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 100px; overflow: auto; color: var(--ink-2); }
 .notice ul { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; }
 .notice li { display: flex; gap: 8px; }
 .notice li svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
 .notice li.ok svg { color: var(--good); } .notice li.no svg { color: var(--bad); } .notice li.warn svg { color: var(--warn); }
-.notice .actions { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
-.procs { margin-top: 10px; font-size: 12.5px; color: var(--ink-2); }
+.notice .actions { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+.procs { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); }
 .procs span { display: inline-block; margin: 0 12px 2px 0; }
-
-/* first-run setup, also in the hero */
-.field { display: grid; gap: 5px; margin-top: 16px; max-width: 520px; }
-.field label { color: var(--ink-2); font-size: 13px; }
-.field input { height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); padding: 0 11px; font: 13.5px var(--mono); }
-.field small { color: var(--ink-3); font-size: 12.5px; }
-.facts { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; color: var(--ink-2); font-size: 13.5px; }
+.field { display: grid; gap: 5px; margin-top: 14px; max-width: 500px; }
+.field label { color: var(--ink-2); font-size: 12.5px; }
+.field input { height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); padding: 0 11px; font: 13px var(--mono); }
+.field small { color: var(--ink-3); font-size: 12px; }
+.facts { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; color: var(--ink-2); font-size: 13px; }
 .facts b { color: var(--ink); font-weight: 600; }
-.steps.two { grid-template-columns: 1fr 1fr; column-gap: 34px; }
+.steps.two { grid-template-columns: 1fr 1fr; column-gap: 28px; }
 .steps li[data-s="skipped"] svg { color: var(--ink-3); }
 .steps li[data-s="failed"] { color: var(--bad); font-weight: 600; }
-.setup-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
+.setup-foot { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .setup-foot .lastline { margin: 0; padding: 0; flex: 1; min-width: 0; }
-.setup-error { color: var(--bad); margin: 0 0 12px; font-size: 14px; max-width: 86ch; }
+.setup-error { color: var(--bad); margin: 0 0 10px; font-size: 13.5px; max-width: 82ch; }
 
-/* ---- GPU ---- */
-.meter { height: 10px; border-radius: 5px; background: var(--panel-2); overflow: hidden; margin: 8px 0 4px; }
-.meter i { display: block; height: 100%; background: var(--data); border-radius: 5px; transition: width .6s; }
+/* ---- GPU card ---- */
+.gpu-card { display: flex; flex-direction: column; gap: 14px; }
+.meter { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; margin: 7px 0 2px; }
+.meter i { display: block; height: 100%; background: var(--data); border-radius: 4px; transition: width .4s; }
 .meter i[data-tone="warn"] { background: var(--warn); }
 .row-between { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.vram .num { font-size: 26px; font-weight: 600; }
-.vram small, .spark small { color: var(--ink-3); font-size: 12.5px; }
-.spark { display: grid; grid-template-columns: 124px 1fr; gap: 12px; align-items: center; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
-.spark .num { font-size: 22px; font-weight: 600; display: block; line-height: 1.1; }
-.spark .chart { min-height: 46px; height: 46px; }
+.vram .num { font-size: 25px; font-weight: 600; }
+.vram small { color: var(--ink-3); font-size: 12.5px; }
+.vram-free { color: var(--ink-2); font-size: 12px; }
+.gpu-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.gm { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.gm small { color: var(--ink-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gm .num { font-size: 21px; font-weight: 600; line-height: 1.1; }
+.gm .chart { height: 108px; flex: none; }
 
-/* ---- stat tiles ---- */
-.tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
-.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px 14px; min-width: 0; }
-.tile h2 { font: 400 13px var(--body); color: var(--ink-2); }
-.tile .num { font-size: 31px; font-weight: 600; line-height: 1.15; display: block; margin-top: 3px; }
-.tile .num small { font-size: 15px; font-weight: 500; color: var(--ink-2); margin-left: 3px; }
-.tile p { color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
-.tile .meter { height: 5px; margin: 7px 0 0; }
+/* ---- live slots & KV pool ---- */
+.slot-list { display: grid; gap: 8px; }
+.slot-card { padding: 10px 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); display: grid; gap: 6px; }
+.slot-card[data-role="subagent"] { border-left: 3px solid var(--sub); }
+.slot-card[data-role="main"] { border-left: 3px solid var(--data); }
+.slot-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12.5px; }
+.pill { font: 600 10.5px var(--display); letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); background: var(--panel); }
+.pill.main { color: var(--data); border-color: rgba(92, 200, 214, .4); background: var(--data-soft); }
+.pill.sub { color: var(--sub); border-color: rgba(167, 139, 250, .4); background: var(--sub-soft); }
+.pill.decode { color: var(--good); border-color: rgba(69, 196, 134, .4); background: var(--good-soft); }
+.pill.prefill { color: var(--data); border-color: rgba(92, 200, 214, .4); background: var(--data-soft); }
+.pill.warn { color: var(--warn); border-color: rgba(226, 169, 59, .45); background: var(--warn-soft); }
+.slot-id { font: 12px var(--mono); color: var(--ink-2); }
+.slot-stats { margin-left: auto; font: 600 13px var(--display); font-variant-numeric: tabular-nums; color: var(--ink); }
+.slot-sub { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-2); flex-wrap: wrap; }
+.stackbar { height: 7px; border-radius: 4px; background: var(--panel-2); overflow: hidden; display: flex; }
+.stackbar .seg-active { background: var(--data); height: 100%; transition: width .35s; }
+.stackbar .seg-cache { background: var(--good); height: 100%; transition: width .35s; }
+.slot-idle { padding: 14px 12px; border-radius: 9px; background: var(--bg); border: 1px dashed var(--line); color: var(--ink-2); font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.slot-idle small { color: var(--ink-3); font-size: 12px; }
+.kv-panel { display: flex; flex-direction: column; gap: 10px; }
+.kv-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.kv-item { padding: 7px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); min-width: 0; }
+.kv-item .k { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3); }
+.kv-item .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.kv-item .v { font: 600 15px var(--display); font-variant-numeric: tabular-nums; margin-top: 2px; display: block; }
+.kv-item small { color: var(--ink-3); font-size: 11px; display: block; }
+.kv-chart-wrap { flex: none; display: flex; flex-direction: column; }
+.kv-chart-wrap .chart { height: 64px; flex: none; }
+
+/* ---- 5 live KPI tiles ---- */
+.tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 13px; min-width: 0; }
+.tile h2 { font: 400 12px var(--body); color: var(--ink-2); }
+.tile .num { font-size: 26px; font-weight: 600; line-height: 1.15; display: block; margin-top: 2px; }
+.tile .num small { font-size: 13px; font-weight: 500; color: var(--ink-2); margin-left: 3px; }
+.tile p { color: var(--ink-3); font-size: 11.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile[data-tone="warn"] { border-color: var(--warn); }
 .tile[data-tone="warn"] p { color: var(--warn); }
 
-/* ---- statistics ---- */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 16px 24px; margin-top: 14px; }
+/* ---- stats, tables, agents, log ---- */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 18px; }
 .stat { min-width: 0; }
-.stat h3 { font: 400 13px var(--body); color: var(--ink-2); }
-.stat .num { font-size: 24px; font-weight: 600; line-height: 1.2; display: block; margin-top: 2px; }
-.stat .num small { font-size: 13.5px; font-weight: 500; color: var(--ink-2); margin-left: 3px; }
-.stat p { color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+.stat h3 { font: 400 12px var(--body); color: var(--ink-2); }
+.stat .num { font-size: 21px; font-weight: 600; line-height: 1.2; display: block; margin-top: 1px; }
+.stat .num small { font-size: 12.5px; font-weight: 500; color: var(--ink-2); margin-left: 3px; }
+.stat p { color: var(--ink-3); font-size: 11.5px; margin-top: 1px; }
+.pos-wrap { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.pos-wrap h3 { font: 600 13.5px var(--display); margin-bottom: 4px; }
+.bars { height: 145px; margin-top: 6px; }
 
-/* ---- table ---- */
-.tablewrap { overflow-x: auto; margin-top: 10px; }
+.tablewrap { overflow-x: auto; max-height: 310px; overflow-y: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { text-align: right; font-weight: 400; color: var(--ink-3); padding: 0 10px 6px; white-space: nowrap; border-bottom: 1px solid var(--line); }
-td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--line); font-family: var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+th { text-align: right; font-weight: 500; color: var(--ink-3); padding: 0 10px 7px; white-space: nowrap; border-bottom: 1px solid var(--line); font-size: 12px; position: sticky; top: 0; background: var(--panel); }
+td { text-align: right; padding: 6.5px 10px; border-bottom: 1px solid var(--line); font-family: var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
 th:first-child, td:first-child { text-align: left; padding-left: 0; }
 th:last-child, td:last-child { text-align: left; padding-right: 0; font-family: var(--body); }
 tr:last-child td { border-bottom: 0; }
 td.dim { color: var(--ink-3); }
-.empty { color: var(--ink-3); padding: 22px 0 10px; font-size: 13.5px; }
-.bars { height: 190px; margin-top: 8px; }
+.empty { color: var(--ink-3); padding: 8px 0 4px; font-size: 13px; }
 
-/* ---- connect ---- */
-.clients { display: grid; gap: 9px; margin-top: 12px; }
-.client { display: grid; grid-template-columns: 20px 1fr; gap: 10px; }
-.client svg { width: 17px; height: 17px; margin-top: 2px; }
+.clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; }
+.client { display: grid; grid-template-columns: 16px 1fr; gap: 8px; padding: 9px 11px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
+.client svg { width: 15px; height: 15px; margin-top: 2px; }
 .client[data-s="ok"] svg { color: var(--good); } .client[data-s="error"] svg { color: var(--bad); }
 .client[data-s="outdated"] svg, .client[data-s="missing"] svg { color: var(--warn); }
-.client b { font: 600 14px var(--display); }
-.client span { color: var(--ink-2); font-size: 12.5px; display: block; word-break: break-all; }
-#clients + .hint { margin-top: 14px; }
-.client small { color: var(--ink-2); font-size: 12.5px; display: block; margin-top: 2px; }
-.client small code, .state code { font: 12px var(--mono); color: var(--ink); }
-.row .state { margin-top: 5px; color: var(--ink-3); }
-.row .state[data-s="ok"] { color: var(--good); } .row .state[data-s="error"] { color: var(--bad); }
-.row .state[data-s="missing"], .row .state[data-s="outdated"] { color: var(--warn); }
-ol.how { margin: 14px 0 0; padding-left: 20px; color: var(--ink-2); font-size: 13px; display: grid; gap: 5px; max-width: 62ch; }
-ol.how code { font: 12.5px var(--mono); color: var(--ink); }
+.client b { font: 600 13px var(--display); }
+.client span { color: var(--ink-3); font-size: 11px; display: block; word-break: break-all; margin-top: 2px; }
+.client small { color: var(--ink-2); font-size: 12px; display: block; margin-top: 2px; }
+.client small code, .state code, .sub-note code { font: 11.5px var(--mono); color: var(--ink); }
+.sub-note { margin-top: 10px; padding: 8px 11px; border-radius: 8px; background: var(--data-soft); border: 1px solid rgba(92, 200, 214, .28); font-size: 12px; color: var(--ink-2); }
+.agents-foot { margin-top: 8px; color: var(--ink-3); font-size: 11.5px; }
+.agents-foot code { font: 11.5px var(--mono); color: var(--ink-2); }
 
-/* ---- log ---- */
-.loghead { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.loghead label { color: var(--ink-2); font-size: 12.5px; display: flex; gap: 6px; align-items: center; cursor: pointer; }
-#log { margin: 10px 0 0; height: 250px; overflow: auto; background: var(--bg); border-radius: 8px; padding: 9px 11px; font: 11.5px/1.55 var(--mono); color: var(--ink-2); white-space: pre-wrap; word-break: break-all; }
+/* ---- model catalog & first-launch picker ---- */
+.models-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.models-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.models-intro { color: var(--ink-2); font-size: 12.5px; margin-bottom: 14px; }
+.model-catalog { display: grid; gap: 16px; }
+.mgroup { display: grid; gap: 8px; }
+.mgroup + .mgroup, #extraGroup { margin-top: 16px; }
+.model-catalog .mgroup + .mgroup { margin-top: 0; }
+.mgroup-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mgroup-head h3 { font: 600 11.5px var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.mgroup-head span { font-size: 11.5px; color: var(--ink-3); }
+.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mgrid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.mcard { display: flex; flex-direction: column; gap: 8px; padding: 13px 14px; border-radius: 11px; background: var(--bg); border: 1px solid var(--line); transition: border-color .15s, background .15s, box-shadow .15s, transform .15s; min-width: 0; }
+.mcard:hover { border-color: var(--line-strong); }
+.mcard[data-active="true"] { border-color: rgba(92, 200, 214, .58); background: linear-gradient(180deg, var(--data-soft), var(--bg) 56%); box-shadow: inset 0 1px 0 rgba(92, 200, 214, .22); }
+.mcard[data-downloading="true"] { border-color: var(--data); }
+.mcard.mcard-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 18px; align-items: center; padding: 16px 18px; border-left: 3px solid var(--data); background: linear-gradient(135deg, var(--data-soft), var(--bg) 62%); border-color: rgba(92, 200, 214, .38); }
+.mcard.mcard-hero[data-active="true"] { border-color: rgba(92, 200, 214, .68); }
+.mcard-hero-main { display: grid; gap: 7px; min-width: 0; }
+.mcard-hero-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
+.mcard.mcard-compact { padding: 12px 13px; gap: 7px; }
+.mcard-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.mcard-top h3, .mcard-top h4 { margin: 0; font: 600 14.5px var(--display); letter-spacing: .01em; color: var(--ink); }
+.mcard.mcard-hero .mcard-top h3 { font-size: 16.5px; }
+.mcard-state { margin-left: auto; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.mcard-state[data-tone="good"] { color: var(--good); font-weight: 600; }
+.mcard-state[data-tone="busy"] { color: var(--data); font-weight: 600; }
+.mcard-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .75; display: none; }
+.mcard-state[data-tone="good"]::before, .mcard-state[data-tone="busy"]::before { display: inline-block; }
+.mcard-desc { color: var(--ink-2); font-size: 12.5px; line-height: 1.46; }
+.mcard.mcard-compact .mcard-desc { font-size: 12px; line-height: 1.4; }
+.mcard-specs-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.mspec { font-size: 11px; color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mcard-meta { display: grid; gap: 3px; font-size: 11.5px; color: var(--ink-3); }
+.mcard-meta code { font: 11px var(--mono); color: var(--ink-2); word-break: break-all; }
+.mcard-prog { display: grid; gap: 4px; }
+.mcard-prog .meter { margin: 0; height: 6px; }
+.mcard-prog small { font: 11.5px var(--display); font-variant-numeric: tabular-nums; color: var(--data); }
+.mcard-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mcard-specs { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.mcard-actions { display: flex; gap: 6px; align-items: center; }
+.models-empty { color: var(--ink-3); font-size: 13px; padding: 14px 0 4px; }
+.models-foot { margin-top: 12px; color: var(--ink-3); font-size: 11.5px; }
+.models-foot code { font: 11.5px var(--mono); color: var(--ink-2); }
+
+/* First-launch picker inside hero */
+.notice.notice-picker { max-width: none; width: 100%; margin: 0; display: grid; gap: 11px; }
+.picker-head p { margin-top: 4px; }
+.picker-hero { width: 100%; text-align: left; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; padding: 13px 15px; border-radius: 11px; border: 1px solid rgba(92, 200, 214, .45); border-left: 3px solid var(--data); background: linear-gradient(135deg, var(--data-soft), var(--bg) 68%); cursor: pointer; transition: border-color .14s, filter .14s, transform .14s; }
+.picker-hero:hover:not(:disabled) { border-color: var(--data); filter: brightness(1.04); }
+.picker-hero:disabled { opacity: .6; cursor: default; }
+.picker-hero-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.picker-hero-title b { font: 600 15.5px var(--display); color: var(--ink); }
+.picker-hero-desc { font-size: 12px; color: var(--ink-2); margin-top: 3px; }
+.picker-hero-cta { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 13px; border-radius: 8px; background: var(--data); color: #052028; font: 600 12.5px var(--body); white-space: nowrap; }
+@media (prefers-color-scheme: light) { .picker-hero-cta { color: #fff; } }
+.picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.picker-tile { text-align: left; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; display: grid; gap: 4px; transition: border-color .14s, background .14s; }
+.picker-tile:hover:not(:disabled) { border-color: var(--line-strong); background: var(--panel-2); }
+.picker-tile:disabled { opacity: .55; cursor: default; }
+.picker-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.picker-tile-top b { font: 600 13px var(--display); color: var(--ink); }
+.picker-tile-top span { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.picker-tile-top span[data-tone="good"] { color: var(--good); font-weight: 600; }
+.picker-tile-sub { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--ink-2); }
+details.setup-opts { border: 1px solid var(--line); border-radius: 9px; background: var(--bg); overflow: hidden; }
+details.setup-opts > summary { list-style: none; cursor: pointer; padding: 8px 12px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; user-select: none; }
+details.setup-opts > summary::-webkit-details-marker { display: none; }
+details.setup-opts > summary:hover { color: var(--ink); background: var(--panel-2); }
+details.setup-opts > summary::after { content: "▸"; font-size: 12px; color: var(--ink-3); transition: transform .15s; }
+details.setup-opts[open] > summary::after { transform: rotate(90deg); }
+details.setup-opts[open] > summary { border-bottom: 1px solid var(--line); }
+.setup-opts-body { padding: 10px 12px 12px; display: grid; gap: 10px; }
+.setup-opts-body .field { margin-top: 0; }
+
+.log-tools { display: flex; align-items: center; gap: 10px; }
+.log-tools label { color: var(--ink-2); font-size: 12px; display: flex; gap: 5px; align-items: center; cursor: pointer; }
+.dot-alert { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: inline-block; margin-left: 6px; vertical-align: middle; }
+.dot-alert[data-tone="bad"] { background: var(--bad); }
+#log { height: 220px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font: 11.5px/1.55 var(--mono); color: var(--ink-2); white-space: pre-wrap; word-break: break-all; }
 #log .warn { color: var(--warn); } #log .error { color: var(--bad); } #log .step { color: var(--ink); font-weight: 600; }
-.warnline { display: flex; gap: 9px; margin: -4px 0 16px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--warn); color: var(--ink); font-size: 13px; }
-.warnline svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 2px; }
-.banner { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--bad); color: var(--bad); background: var(--panel); }
-.mock { color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: 1px 7px; font-size: 12px; }
-/* ---- settings ---- */
-dialog.sheet { width: min(880px, calc(100vw - 32px)); height: min(760px, calc(100vh - 40px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 24px 60px rgba(0, 0, 0, .45); overflow: hidden; }
+
+/* ---- simplified single-sheet settings dialog ---- */
+dialog.sheet { width: min(670px, calc(100vw - 28px)); max-height: min(88vh, 780px); padding: 0; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 24px 60px rgba(0, 0, 0, .5); overflow: hidden; }
 dialog.sheet[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
-.sheet-head { padding: 15px 24px 14px; border-bottom: 1px solid var(--line); }
-.sheet-head h2 { font: 600 21px/1.1 var(--display); font-stretch: 88%; outline: none; }
-.sheet-main { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 0; }
-.sheet-nav { display: flex; flex-direction: column; gap: 2px; padding: 10px; background: var(--bg); border-right: 1px solid var(--line); min-height: 0; overflow: auto; }
-.sheet-nav button { display: grid; gap: 1px; text-align: left; border: 0; background: none; border-radius: 8px; padding: 9px 12px 10px; cursor: pointer; }
-.sheet-nav button b { font: 600 14.5px var(--display); letter-spacing: .01em; }
-.sheet-nav button span { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sheet-nav button:hover { background: var(--panel-2); }
-.sheet-nav button[aria-selected="true"] { background: var(--panel); box-shadow: inset 3px 0 0 var(--data); }
-.sheet-nav button[aria-selected="true"] span { color: var(--ink-2); }
-.sheet-nav .where { margin-top: auto; padding: 14px 12px 4px; color: var(--ink-3); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
-.sheet-pane { overflow: auto; padding: 20px 26px 24px; }
-.sheet-pane h3 { margin: 0; font: 600 17px var(--display); letter-spacing: .01em; }
-.sheet-pane .lead { color: var(--ink-2); font-size: 13px; margin: 3px 0 12px; max-width: 60ch; }
-.sheet input[type="text"], .sheet input[type="number"], .sheet select { height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); padding: 0 10px; font: 13.5px var(--mono); }
-.sheet input.short { width: 104px; }
-.options { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.option { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 14px; cursor: pointer; }
-.option + .option { border-top: 1px solid var(--line); }
-.option:has(input:checked) { background: var(--data-soft); }
-.option:hover:not(:has(input:checked)) { background: var(--panel-2); }
-.option b { display: block; font-weight: 600; }
-.option small, .row small { display: block; color: var(--ink-2); font-size: 12.5px; }
-.option input[type="radio"] { margin: 0; width: 16px; height: 16px; accent-color: var(--data); }
-.option code { font: 13.5px var(--mono); color: var(--ink-2); }
-.option:has(input:checked) code { color: var(--ink); }
-.option select { max-width: 250px; }
-.under { margin-top: 8px; }
-.under input { width: 100%; }
-.note { color: var(--ink-3); font-size: 12.5px; margin-top: 8px; }
-.rows { margin-top: 16px; border-top: 1px solid var(--line); }
-.rows.first { margin-top: 0; }
-.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 22px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
-.row > div:first-child > label, .row > div:first-child > b { font-weight: 600; }
-.row small { margin-top: 1px; max-width: 54ch; }
-.row.wide { grid-template-columns: minmax(0, 1fr); }
-.row .line { display: flex; gap: 8px; align-items: center; }
-.row .line input { flex: 1; min-width: 0; }
-.sheet .err, .field .err { grid-column: 1 / -1; color: var(--bad); font-size: 12.5px; margin: 6px 0 0; }
-.row .err { margin: 0; }
+dialog.sheet::backdrop { background: rgba(5, 14, 18, .66); backdrop-filter: blur(2px); }
+.sheet-head { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.sheet-head h2 { font: 600 19px/1.1 var(--display); font-stretch: 88%; outline: none; }
+.sheet-head .where { color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.sheet-body { overflow-y: auto; padding: 14px 20px 18px; display: flex; flex-direction: column; gap: 12px; }
+.sheet-body > * { flex: none; }
+.s-sec { display: grid; gap: 6px; }
+.s-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.s-head h3 { font: 600 11.5px var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.s-head small { color: var(--ink-3); font-size: 11.5px; }
+.s-card { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 2px 13px; }
+
+/* Quick setup profile cards */
+.profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.prof { text-align: left; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; display: grid; gap: 2px; transition: border-color .14s, background .14s; }
+.prof:hover { border-color: var(--line-strong); background: var(--panel-2); }
+.prof[aria-pressed="true"] { border-color: var(--data); background: var(--data-soft); }
+.prof b { font: 600 13.5px var(--display); color: var(--ink); }
+.prof span { font-size: 11.5px; color: var(--ink-2); line-height: 1.25; }
+
+/* Settings rows & controls */
+.sheet input[type="text"], .sheet input[type="number"], .sheet select { height: 31px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 0 10px; font: 13px var(--mono); }
+.sheet input.short { width: 84px; }
+.s-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.s-row:last-child { border-bottom: 0; }
+.s-row > div:first-child > label, .s-row > div:first-child > b { font-weight: 600; font-size: 13px; }
+.s-row small { display: block; color: var(--ink-2); font-size: 11.5px; margin-top: 1px; }
+.s-row .state { margin-top: 3px; color: var(--ink-3); }
+.s-row .state[data-s="ok"] { color: var(--good); } .s-row .state[data-s="error"] { color: var(--bad); }
+.s-row .state[data-s="missing"], .s-row .state[data-s="outdated"] { color: var(--warn); }
+.s-row.wide { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.s-inline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; align-items: end; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.s-inline:last-child { border-bottom: 0; }
+.s-field { display: grid; gap: 3px; min-width: 0; }
+.s-field label { font-size: 11.5px; color: var(--ink-2); font-weight: 500; }
+.s-field select, .s-field input { width: 100%; }
+.s-row .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.s-row .line input { flex: 1; min-width: 0; }
+.sheet .err { grid-column: 1 / -1; color: var(--bad); font-size: 12px; margin: 2px 0 0; }
 [data-invalid] input, [data-invalid] select { border-color: var(--bad) !important; }
-.switch { appearance: none; -webkit-appearance: none; position: relative; width: 40px; height: 22px; margin: 0; border-radius: 11px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; transition: background .15s, border-color .15s; }
-.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink-3); transition: transform .15s, background .15s; }
+.switch { appearance: none; -webkit-appearance: none; position: relative; width: 36px; height: 20px; margin: 0; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--panel-2); cursor: pointer; flex: none; transition: background .15s, border-color .15s; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--ink-3); transition: transform .15s, background .15s; }
 .switch:checked { background: var(--data); border-color: var(--data); }
-.switch:checked::after { transform: translateX(18px); background: var(--panel); }
+.switch:checked::after { transform: translateX(16px); background: var(--panel); }
+
+/* Segmented radio picker */
+.pick { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
 .pick label { position: relative; cursor: pointer; }
 .pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.pick span { display: block; padding: 6px 12px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
-.pick input:checked + span { background: var(--panel-2); color: var(--ink); font-weight: 600; }
+.pick span { display: block; padding: 5px 11px; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
+.pick input:checked + span { background: var(--data-soft); color: var(--ink); font-weight: 600; }
 .pick input:focus-visible + span { outline: 2px solid var(--data); outline-offset: -2px; }
-#keyText { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
-#keyText code { font: 13px var(--mono); color: var(--ink); }
-.fresh { grid-column: 1 / -1; padding: 10px 12px; border: 1px solid var(--data); border-radius: 10px; background: var(--data-soft); }
-.fresh code { flex: 1; min-width: 0; font: 13.5px var(--mono); overflow-wrap: anywhere; user-select: all; }
-.fresh p { color: var(--ink-2); font-size: 12.5px; margin-top: 6px; }
-.caution { display: flex; gap: 9px; margin-top: 14px; padding: 9px 13px; border: 1px solid var(--warn); border-radius: 10px; font-size: 13px; }
-.caution svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 2px; }
-.connect { margin-top: 16px; padding: 12px 14px 4px; border: 1px dashed var(--line); border-radius: 10px; }
-.connect h4 { margin: 0 0 6px; font: 600 14px var(--display); }
-.connect dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 16px; font-size: 13px; }
-.connect dt { color: var(--ink-2); padding: 5px 0; }
-.connect dd { margin: 0; padding: 5px 0; min-width: 0; overflow-wrap: anywhere; }
-.connect code { font: 12.5px var(--mono); color: var(--ink); user-select: all; }
-.sheet-foot { display: flex; align-items: center; gap: 10px; padding: 13px 24px; border-top: 1px solid var(--line); }
-.sheet-foot p { flex: 1; font-size: 13px; color: var(--ink-2); }
+
+/* Agent toggle grid */
+.agent-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.agent-tile { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; transition: border-color .12s, background .12s; }
+.agent-tile:hover { border-color: var(--line-strong); }
+.agent-tile:has(input:checked) { border-color: rgba(92, 200, 214, .45); background: var(--data-soft); }
+.agent-tile b { display: block; font: 600 12.5px var(--display); line-height: 1.2; }
+.agent-tile small { display: block; font-size: 11px; color: var(--ink-3); line-height: 1.2; margin-top: 1px; }
+.agent-tile small[data-s="ok"] { color: var(--good); }
+.agent-tile small[data-s="error"] { color: var(--bad); }
+.agent-tile small[data-s="missing"], .agent-tile small[data-s="outdated"] { color: var(--warn); }
+
+/* Key & network extras */
+#keyText { color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+#keyText code { font: 12px var(--mono); color: var(--ink); }
+.fresh { grid-column: 1 / -1; padding: 9px 11px; border: 1px solid var(--data); border-radius: 9px; background: var(--data-soft); margin-top: 4px; }
+.fresh code { flex: 1; min-width: 0; font: 12.5px var(--mono); overflow-wrap: anywhere; user-select: all; }
+.fresh p { color: var(--ink-2); font-size: 11.5px; margin-top: 5px; }
+.caution { display: flex; gap: 8px; margin-top: 6px; padding: 8px 11px; border: 1px solid var(--warn); border-radius: 9px; font-size: 12px; background: var(--warn-soft); }
+.caution svg { width: 15px; height: 15px; flex: none; color: var(--warn); margin-top: 1px; }
+.note { color: var(--ink-3); font-size: 12px; margin-top: 4px; }
+.connect-mini { margin-top: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); font-size: 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--ink-2); }
+.connect-mini code { font: 12px var(--mono); color: var(--ink); user-select: all; }
+
+/* Collapsible Engine & Advanced drawer */
+details.adv { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
+details.adv > summary { list-style: none; cursor: pointer; padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; user-select: none; }
+details.adv > summary::-webkit-details-marker { display: none; }
+details.adv > summary:hover { background: var(--panel-2); }
+details.adv > summary b { font: 600 13.5px var(--display); }
+details.adv > summary .adv-sum { color: var(--ink-3); font-size: 12px; margin-left: auto; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.adv > summary::after { content: "▸"; color: var(--ink-3); font-size: 13px; transition: transform .15s; margin-left: 6px; }
+details.adv[open] > summary::after { transform: rotate(90deg); }
+details.adv[open] > summary { border-bottom: 1px solid var(--line); }
+.adv-body { padding: 12px 14px 14px; display: grid; gap: 12px; }
+.adv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.adv-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; padding-top: 6px; border-top: 1px solid var(--line); }
+.adv-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.adv-toggle label { font-size: 13px; font-weight: 600; display: block; }
+.adv-toggle small { font-size: 11.5px; color: var(--ink-3); display: block; }
+.adv-raw { display: grid; gap: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+.sheet-foot { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--panel); }
+.sheet-foot p { flex: 1; font-size: 12.5px; color: var(--ink-2); }
 .sheet-foot p[data-tone="bad"] { color: var(--bad); }
 .sheet-foot p[data-tone="good"] { color: var(--good); }
-@media (max-width: 720px) {
-  .sheet-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .sheet-nav { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; }
-  .sheet-nav button { flex: none; }
-  .sheet-nav button span, .sheet-nav .where { display: none; }
-  .sheet-nav button[aria-selected="true"] { box-shadow: inset 0 -3px 0 var(--data); }
-  .sheet-pane { padding: 16px 16px 20px; }
-  .row, .option { grid-template-columns: minmax(0, 1fr); }
-  .option { grid-template-columns: 18px minmax(0, 1fr); }
-  .option code, .option select { grid-column: 2; }
-  .sheet-foot { flex-wrap: wrap; } .sheet-foot p { flex-basis: 100%; }
-}
 [hidden] { display: none !important; }
 
-@media (max-width: 1180px) { .top { grid-template-columns: minmax(0, 1fr) auto; } .top .controls { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; } }
-@media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .readout .activity { max-width: none; margin-left: 0; text-align: left; } }
-@media (max-width: 760px) { .steps.two { grid-template-columns: 1fr; } }
-@media (max-width: 560px) { .tiles { grid-template-columns: 1fr; } .readout .big { font-size: 50px; } .top { grid-template-columns: 1fr; } }
+@media (max-width: 1040px) {
+  .grid, .two-col, .ops-col { grid-template-columns: 1fr; }
+  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mgrid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .readout .activity { max-width: none; margin-left: 0; text-align: left; }
+}
+@media (max-width: 860px) {
+  .model-grid { grid-template-columns: 1fr; }
+  .mcard.mcard-hero, .picker-hero { grid-template-columns: 1fr; }
+  .mcard-hero-side { align-items: flex-start; flex-direction: row; justify-content: space-between; width: 100%; padding-top: 8px; border-top: 1px solid var(--line); }
+}
+@media (max-width: 680px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mgrid-4, .picker-grid { grid-template-columns: 1fr; }
+  .profiles, .agent-grid, .adv-grid, .adv-toggles, .s-inline { grid-template-columns: 1fr; }
+  .s-row { grid-template-columns: minmax(0, 1fr); }
+  .kv-legend { grid-template-columns: 1fr; }
+  .sheet-foot { flex-wrap: wrap; } .sheet-foot p { flex-basis: 100%; }
+  .steps.two { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .tiles { grid-template-columns: 1fr; }
+  .readout .big { font-size: 46px; }
+  .endpoint .push { margin-left: 0; }
+}
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -305,31 +482,34 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
 <div class="wrap">
   <div class="banner" id="banner" role="alert"></div>
   <div class="banner" id="connectionError" role="alert"></div>
+  <div class="update-banner" id="updateBanner" role="status" hidden></div>
 
   <header class="top">
     <div class="ident">
-      <h1 id="title">Qwen3.8 27B</h1>
-      <p id="subtitle">NVFP4, NVFP4 KV, DFlash2 on the RTX 5090</p>
-    </div>
-    <div class="status" id="status" data-tone="off" role="status" aria-live="polite">
-      <svg aria-hidden="true"><use id="statusIcon" href="#i-off"/></svg>
-      <strong id="stateLabel">Connecting</strong><span id="stateDetail"></span>
+      <h1 id="title">Qwen Station</h1>
+      <span class="meta" id="metaLine"></span>
+      <span class="chip accent" id="subChip" hidden></span>
+      <span class="mock" id="mockTag" hidden>Mock</span>
     </div>
     <div class="controls">
-      <span class="mock" id="mockTag" hidden>Mock server, no model</span>
-      <select id="preset" aria-label="Preset"></select>
+      <div class="status" id="status" data-tone="off" role="status" aria-live="polite">
+        <svg aria-hidden="true"><use id="statusIcon" href="#i-off"/></svg>
+        <strong id="stateLabel">Connecting</strong><span id="stateDetail"></span>
+      </div>
+      <select id="preset" aria-label="Context preset"></select>
       <button class="btn primary" id="primary" type="button">Start</button>
       <button class="btn" id="openSettings" type="button">Settings</button>
-      <button class="btn" id="quit" type="button" title="Stop the model and close Qwen Station">Quit</button>
+      <button class="btn ghost" id="quit" type="button" title="Stop the model and close Qwen Station">Quit</button>
     </div>
   </header>
 
-  <div class="endpoint">
-    <span>API <code id="baseUrl"></code> <button class="copy" data-copy="baseUrl" type="button">Copy</button></span>
-    <span id="netSpan" hidden>On the network <code id="netUrl"></code> <button class="copy" data-copy="netUrl" type="button">Copy</button></span>
-    <span>Model <code id="modelId"></code> <button class="copy" data-copy="modelId" type="button">Copy</button></span>
-    <span id="keyNone">API key: none needed. If a client asks for one, use <code>local</code>.</span>
-    <span id="keySet" hidden>API key: set (<code id="keyHint"></code>). It was shown once, when it was generated.</span>
+  <div class="endpoint" id="endpointBar">
+    <span class="item">API <code id="baseUrl"></code><button class="copy" data-copy="baseUrl" type="button">Copy</button></span>
+    <span class="item" id="netSpan" hidden>LAN <code id="netUrl"></code><button class="copy" data-copy="netUrl" type="button">Copy</button></span>
+    <span class="item">Model <code id="modelId"></code><button class="copy" data-copy="modelId" type="button">Copy</button></span>
+    <span class="item" id="subSpan" hidden>Subagent <code id="subagentId"></code><button class="copy" data-copy="subagentId" type="button">Copy</button></span>
+    <span class="item push" id="keyNone">No API key</span>
+    <span class="item push" id="keySet" hidden>Key <code id="keyHint"></code></span>
   </div>
 
   <div class="warnline" id="warnline" role="status" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span id="warnText"></span></div>
@@ -337,204 +517,351 @@ dialog.sheet::backdrop { background: rgba(5, 16, 20, .62); }
   <main class="grid">
     <section class="panel hero" id="hero" aria-label="Speed"></section>
 
-    <section class="panel" aria-label="GPU">
-      <div class="row-between"><h2 id="gpuName">GPU</h2><span class="hint" id="gpuNote"></span></div>
-      <div class="vram">
-        <div class="row-between" style="margin-top:10px"><span><span class="num" id="vramUsed">–</span> <small id="vramTotal"></small></span><small>VRAM in use</small></div>
-        <div class="meter"><i id="vramBar" style="width:0"></i></div>
+    <section class="panel gpu-card" aria-label="GPU">
+      <div>
+        <div class="row-between"><h2 id="gpuName">GPU</h2><span class="hint" id="gpuNote"></span></div>
+        <div class="vram">
+          <div class="row-between" style="margin-top:8px">
+            <span><span class="num" id="vramUsed">–</span> <small id="vramTotal"></small></span>
+            <span class="vram-free" id="vramFree">VRAM</span>
+          </div>
+          <div class="meter"><i id="vramBar" style="width:0"></i></div>
+        </div>
       </div>
-      <div class="spark"><div><span class="num" id="utilNow">–</span><small>Utilization</small></div><div class="chart" id="utilChart"></div></div>
-      <div class="spark"><div><span class="num" id="powerNow">–</span><small id="powerNote">Power</small></div><div class="chart" id="powerChart"></div></div>
-      <div class="spark"><div><span class="num" id="tempNow">–</span><small>Temperature</small></div><div class="chart" id="tempChart"></div></div>
+      <div class="gpu-metrics">
+        <div class="gm"><small>Utilization</small><span class="num" id="utilNow">–</span><div class="chart" id="utilChart"></div></div>
+        <div class="gm"><small id="powerNote">Power</small><span class="num" id="powerNow">–</span><div class="chart" id="powerChart"></div></div>
+        <div class="gm"><small>Temp</small><span class="num" id="tempNow">–</span><div class="chart" id="tempChart"></div></div>
+      </div>
     </section>
 
-    <div class="tiles span2">
-      <div class="tile" id="tileTtft"><h2>Time to first token</h2><span class="num">–</span><p></p></div>
-      <div class="tile" id="tileCtx"><h2>Context in KV cache</h2><span class="num">–</span><p></p><div class="meter"><i style="width:0"></i></div></div>
-      <div class="tile" id="tileCache"><h2>Prefix cache hits</h2><span class="num">–</span><p></p></div>
-      <div class="tile" id="tileDraft"><h2>Tokens per draft round</h2><span class="num">–</span><p></p></div>
-      <div class="tile" id="tilePre"><h2>Preemptions</h2><span class="num">–</span><p></p></div>
+    <div class="two-col span2" id="liveTelemetry" hidden>
+      <section class="panel" id="liveSlotsPanel" aria-label="Active slots and queue">
+        <div class="panel-head">
+          <h2>Active slots &amp; queue</h2>
+          <span class="hint" id="slotsMeta"></span>
+        </div>
+        <div class="slot-list" id="liveSlots"></div>
+      </section>
+
+      <section class="panel kv-panel" id="kvPoolPanel" aria-label="KV pool and prefix cache">
+        <div class="panel-head" style="margin-bottom:0">
+          <h2>KV pool &amp; prefix cache</h2>
+          <span class="hint" id="kvPoolMeta"></span>
+        </div>
+        <div class="stackbar" aria-label="KV pool usage">
+          <div class="seg-active" id="kvBarActive" style="width:0"></div>
+          <div class="seg-cache" id="kvBarCache" style="width:0"></div>
+        </div>
+        <div class="kv-legend" id="kvLegend"></div>
+        <div class="kv-chart-wrap">
+          <div class="chart" id="kvChart" role="img" aria-label="KV pool usage over time"></div>
+        </div>
+      </section>
     </div>
 
-    <section class="panel span2" aria-label="Statistics">
-      <div class="row-between"><h2>Since the model started</h2><span class="hint" id="statsNote"></span></div>
+    <div class="tiles span2" id="kpiTiles" hidden>
+      <div class="tile" id="tileTtft"><h2>Time to first token</h2><span class="num">–</span><p></p></div>
+      <div class="tile" id="tilePrefill"><h2>Prefill speed</h2><span class="num">–</span><p></p></div>
+      <div class="tile" id="tileCache"><h2>Prefix cache hits</h2><span class="num">–</span><p></p></div>
+      <div class="tile" id="tileDraft"><h2>Speculative draft</h2><span class="num">–</span><p></p></div>
+      <div class="tile" id="tileLoad"><h2>Engine load</h2><span class="num">–</span><p></p></div>
+    </div>
+
+    <section class="panel span2" id="statsSection" aria-label="Session statistics" hidden>
+      <div class="panel-head">
+        <h2>Session statistics</h2>
+        <span class="hint" id="statsMeta"></span>
+      </div>
       <div class="stats" id="stats"></div>
+      <div class="pos-wrap" id="posWrap" hidden>
+        <h3>Speculative acceptance by position</h3>
+        <div class="chart bars" id="posChart"></div>
+      </div>
     </section>
 
-    <section class="panel" aria-label="Recent requests">
-      <h2>Recent requests</h2>
-      <p class="hint">Derived from the server counters, one row per completed request.</p>
+    <section class="panel span2" id="requestsSection" aria-label="Recent requests">
+      <div class="panel-head">
+        <h2>Recent requests</h2>
+        <span class="hint" id="reqSummary"></span>
+      </div>
       <div class="tablewrap" id="requests"></div>
     </section>
 
-    <section class="panel" aria-label="Draft acceptance">
-      <h2>Draft acceptance by position</h2>
-      <p class="hint">Share of rounds in which the DFlash2 drafter&#39;s n-th token was accepted.</p>
-      <div class="chart bars" id="posChart"></div>
+    <section class="panel span2" id="modelsSection" aria-label="Models">
+      <div class="models-head">
+        <div class="models-title">
+          <h2>Models</h2>
+          <span class="chip accent" id="activeModelChip"></span>
+        </div>
+        <div class="seg" id="modelFilter" role="group" aria-label="Filter models">
+          <button type="button" data-mfilter="all" aria-pressed="true">All</button>
+          <button type="button" data-mfilter="qwen4" aria-pressed="false">Qwen4</button>
+          <button type="button" data-mfilter="qwen38" aria-pressed="false">Qwen3.8</button>
+          <button type="button" data-mfilter="installed" aria-pressed="false">Installed</button>
+        </div>
+      </div>
+      <p class="models-intro">One click downloads any missing runtime and weights, then starts the engine. Installed models switch offline.</p>
+      <div class="model-catalog" id="stdModels" aria-label="Standard models"></div>
+      <div class="mgroup" id="extraGroup">
+        <div class="mgroup-head">
+          <h3>Specialized Qwen3.8 27B variants</h3>
+          <span>q27 Native · 262K context · 4 verified builds</span>
+        </div>
+        <div class="model-grid" id="extraModels"></div>
+      </div>
+      <p class="models-empty" id="modelsEmpty" hidden>No models match this filter yet.</p>
+      <p class="models-foot">All models use the configured API endpoint. Station shows the active model ID above.</p>
     </section>
 
-    <section class="panel" aria-label="Connect">
-      <h2>Use it in your coding agents</h2>
-      <div class="clients" id="clients"></div>
-      <p class="hint" id="subagentHint" hidden></p>
-      <p class="hint">Reasoning: <code>low</code>, <code>medium</code> or <code>xhigh</code>; this checkpoint knows no other levels. Which agents get the model: Settings, Coding agents.</p>
-    </section>
+    <div class="ops-col span2">
+      <section class="panel" id="agentsSection" aria-label="Coding agents">
+        <div class="panel-head">
+          <h2>Coding agents</h2>
+          <button class="btn sm" id="manageAgents" type="button">Configure</button>
+        </div>
+        <div class="clients" id="clients"></div>
+        <div class="sub-note" id="subagentHint" hidden></div>
+        <p class="agents-foot">Reasoning levels: <code>off</code>, <code>low</code>, <code>medium</code>, <code>xhigh</code>.</p>
+      </section>
 
-    <section class="panel" aria-label="Log">
-      <div class="loghead"><h2>Server log</h2><label><input type="checkbox" id="logFilter"> Warnings and errors only</label></div>
-      <div id="log" tabindex="0" aria-label="Server log"></div>
-    </section>
+      <section class="panel" id="logSection" aria-label="Server log">
+        <div class="panel-head">
+          <h2>Server log<span class="dot-alert" id="logAlert" hidden></span></h2>
+          <div class="log-tools">
+            <label><input type="checkbox" id="logFilter"> Warnings &amp; errors</label>
+            <button class="btn sm" id="copyLog" type="button">Copy log</button>
+          </div>
+        </div>
+        <div id="log" tabindex="0" aria-label="Server log"></div>
+      </section>
+    </div>
   </main>
 </div>
+
 <dialog class="sheet" id="settings" aria-labelledby="settingsTitle">
-  <div class="sheet-head"><h2 id="settingsTitle" tabindex="-1" autofocus>Settings</h2></div>
-  <div class="sheet-main">
-    <div class="sheet-nav" role="tablist" aria-orientation="vertical" aria-label="Areas">
-      <button type="button" role="tab" id="tab-api" data-tab="api" aria-controls="pane-api"><b>API</b><span id="sumApi"></span></button>
-      <button type="button" role="tab" id="tab-model" data-tab="model" aria-controls="pane-model"><b>Model</b><span id="sumModel"></span></button>
-      <button type="button" role="tab" id="tab-agents" data-tab="agents" aria-controls="pane-agents"><b>Coding agents</b><span id="sumAgents"></span></button>
-      <button type="button" role="tab" id="tab-app" data-tab="app" aria-controls="pane-app"><b>Window and app</b><span id="sumApp"></span></button>
-      <button type="button" role="tab" id="tab-lab" data-tab="lab" aria-controls="pane-lab"><b>Experiments</b><span id="sumLab"></span></button>
-      <p class="where" id="settingsFile"></p>
-    </div>
+  <div class="sheet-head">
+    <h2 id="settingsTitle" tabindex="-1" autofocus>Settings</h2>
+    <span class="where" id="settingsFile"></span>
+  </div>
 
-    <div class="sheet-pane" role="tabpanel" id="pane-api" data-pane="api" aria-labelledby="tab-api">
-      <h3 id="reachTitle">Who can reach the API</h3>
-      <p class="lead">The address the model's API listens on.</p>
-      <div data-key="api_host">
-        <div class="options" role="radiogroup" aria-labelledby="reachTitle">
-          <label class="option"><input type="radio" name="reach" value="local"><span><b>This computer only</b><small>Nothing else can connect.</small></span><code>127.0.0.1</code></label>
-          <label class="option"><input type="radio" name="reach" value="all"><span><b>Every network this computer is on</b><small>LAN, VPN and all other network interfaces.</small></span><code>0.0.0.0</code></label>
-          <label class="option"><input type="radio" name="reach" value="one"><span><b>One address of this computer</b><small>Only devices that reach this address.</small></span><select id="address" aria-label="Address of this computer"></select></label>
-        </div>
-        <div class="under" id="otherField" hidden><input id="addressOther" type="text" inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="192.168.1.20" aria-label="Another address"></div>
-        <p class="err" hidden></p>
+  <div class="sheet-body">
+    <section class="s-sec" aria-label="Quick setup">
+      <div class="s-head"><h3>Quick setup</h3><small>Prefills engine &amp; slot settings below</small></div>
+      <div class="profiles">
+        <button class="prof" id="presetFast" data-profile="fast" type="button" aria-pressed="false">
+          <b>Fast Coding</b>
+          <span>NVFP4 · DSpine · A4X2 decode · 1 slot</span>
+        </button>
+        <button class="prof" id="presetQuality" data-profile="quality" type="button" aria-pressed="false">
+          <b>Max Quality</b>
+          <span>gdnfp4 · FP8 KV · A4X2 decode</span>
+        </button>
+        <button class="prof" id="presetMulti" data-profile="multi" type="button" aria-pressed="false">
+          <b>Multi-Agent</b>
+          <span id="multiSummary">2 slots · Main first · Subagent model</span>
+        </button>
       </div>
-      <p class="note" id="reachWindows" hidden>Windows asks for administrator rights once, to add the firewall rule.</p>
+    </section>
 
-      <div class="rows">
-        <div class="row" data-key="api_port">
-          <div><label for="apiPort">Port</label></div>
-          <input class="short" id="apiPort" type="number" inputmode="numeric">
+    <section class="s-sec" aria-label="Subagents and slots">
+      <div class="s-head"><h3>Subagents &amp; slots</h3><small id="slotsNote">0 extra VRAM — shares loaded weights</small></div>
+      <div class="s-card">
+        <div class="s-field" data-key="qwen4_profile" hidden>
+          <label for="qwen4Profile">Qwen4 context profile</label>
+          <select id="qwen4Profile">
+            <option value="coding">Coding (1,048,576 tokens)</option>
+            <option value="coding-ram">Coding in system RAM (1,048,576 tokens)</option>
+            <option value="coding-agents">Coding with agent slots (shared 1,048,576 tokens)</option>
+            <option value="throughput">Throughput (up to two concurrent requests)</option>
+          </select>
           <p class="err" hidden></p>
         </div>
-        <div class="row" data-key="api_key">
-          <div><b>API key</b><small>Clients send it with every request. Without a key, anyone who reaches the address can use the model.</small></div>
+        <div class="s-field" data-key="basalt_memory" hidden>
+          <label for="basaltMemory">Basalt weight placement</label>
+          <select id="basaltMemory"><option value="auto">Automatic (available RAM)</option>
+            <option value="ram">Keep embeddings and experts in RAM</option>
+            <option value="ssd">Read embeddings from SSD</option></select>
+          <p class="err" hidden></p>
+        </div>
+        <div class="s-row" data-key="main_first">
+          <div>
+            <label for="mainFirst">Main session first (Subagent model)</label>
+            <small>Main keeps full context and priority. Subagents call <code>-subagent</code> and pause to RAM when main needs room.</small>
+            <small class="state" id="mainFirstNow" hidden></small>
+          </div>
+          <input class="switch" id="mainFirst" type="checkbox" role="switch">
+          <p class="err" hidden></p>
+        </div>
+        <div class="s-inline">
+          <div class="s-field" data-key="slots">
+            <label for="slots">Concurrent slots</label>
+            <input class="short" id="slots" type="number" inputmode="numeric">
+            <p class="err" hidden></p>
+          </div>
+          <div class="s-field" data-key="subagent_context" id="subagentContextRow">
+            <label for="subagentContext">Subagent context window</label>
+            <select id="subagentContext">
+              <option value="0">Auto (room left beside main, min 65K)</option>
+              <option value="32768">32K (32,768 tokens)</option>
+              <option value="65536">65K (65,536 tokens)</option>
+              <option value="98304">98K (98,304 tokens)</option>
+              <option value="131072">131K (131,072 tokens)</option>
+              <option value="196608">196K (196,608 tokens)</option>
+              <option value="262144">262K (262,144 tokens)</option>
+            </select>
+            <p class="err" hidden></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="s-sec" id="settingsAgentsSec" aria-label="Coding agents">
+      <div class="s-head"><h3>Coding agents</h3><small>Auto-synced on model start</small></div>
+      <div data-key="agents">
+        <div class="agent-grid" id="agentRows"></div>
+        <p class="err" hidden></p>
+      </div>
+    </section>
+
+    <section class="s-sec" aria-label="Network and app">
+      <div class="s-head"><h3>Network &amp; app</h3></div>
+      <div class="s-card">
+        <div class="s-row" data-key="api_host">
+          <div><b id="reachTitle">API access</b><small>Who can call the OpenAI &amp; Anthropic endpoint.</small></div>
+          <div class="pick" role="radiogroup" aria-labelledby="reachTitle">
+            <label><input type="radio" name="reach" value="local"><span>Local only</span></label>
+            <label><input type="radio" name="reach" value="all"><span>All networks</span></label>
+            <label><input type="radio" name="reach" value="one"><span>One IP</span></label>
+          </div>
+          <div id="oneIpRow" style="grid-column:1 / -1; display:grid; gap:6px; margin-top:4px" hidden>
+            <select id="address" aria-label="Address of this computer"></select>
+            <div id="otherField" hidden><input id="addressOther" type="text" inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="192.168.1.20" aria-label="Another address" style="width:100%"></div>
+          </div>
+          <p class="err" hidden></p>
+        </div>
+
+        <div class="s-row" data-key="api_key">
+          <div><b>API key</b><small>Optional Bearer / <code>x-api-key</code> secret.</small></div>
           <div class="line">
             <span id="keyText"></span>
-            <button class="btn" id="keyNew" type="button">Generate a key</button>
-            <button class="btn" id="keyClear" type="button">Remove</button>
+            <button class="btn sm" id="keyNew" type="button">Generate</button>
+            <button class="btn sm" id="keyClear" type="button">Remove</button>
           </div>
           <div class="fresh" id="keyFresh" hidden>
-            <div class="line"><code id="keyValue"></code><button class="btn primary" id="keyCopy" type="button">Copy</button></div>
-            <p>Copy the key now. After you save and close this window, it cannot be shown again.</p>
+            <div class="line"><code id="keyValue"></code><button class="btn sm primary" id="keyCopy" type="button">Copy</button></div>
+            <p>Copy now — it is not shown again after closing.</p>
           </div>
           <p class="err" hidden></p>
         </div>
-      </div>
-      <div class="caution" id="reachCaution" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span>Shared without a key: anyone who can reach this address can use the model. Generate a key above.</span></div>
-      <div class="connect">
-        <h4>What a client needs</h4>
-        <dl id="connectList"></dl>
-      </div>
-    </div>
 
-    <div class="sheet-pane" role="tabpanel" id="pane-model" data-pane="model" aria-labelledby="tab-model" hidden>
-      <h3>Model</h3>
-      <p class="lead">How the model starts. The preset, with the context size, is in the header of the window.</p>
-      <div class="rows first">
-        <div class="row" data-key="draft_tokens">
-          <div><label for="draftTokens">Draft tokens per round</label><small>7 is what the drafter was trained for. More makes reasoning faster; each extra token costs about 10,000 tokens of context with NVFP4, 5,400 with FP8.</small></div>
-          <input class="short" id="draftTokens" type="number" inputmode="numeric">
-          <p class="err" hidden></p>
-        </div>
-        <div class="row" data-key="kv_cache">
-          <div><label for="kvCache">KV cache</label><small>NVFP4 stores keys and values in 4 bit and holds about 1.8 times the context of FP8 in the same VRAM, at the same speed. FP8 is the format of Qwen Station 1.x.</small></div>
-          <select id="kvCache"><option value="nvfp4">NVFP4</option><option value="fp8">FP8</option></select>
-          <p class="err" hidden></p>
-        </div>
-        <div class="row" data-key="slots">
-          <div><label for="slots">Requests at the same time</label><small>The slots share the KV cache. A slot costs nothing; every request that runs takes about 1.6 GiB of it for its own state (the room of 94,000 tokens with NVFP4, 52,000 with FP8), plus its text. With more than one slot the cache gets all the VRAM the model leaves. A request that does not fit waits.</small></div>
-          <input class="short" id="slots" type="number" inputmode="numeric">
-          <p class="err" hidden></p>
-        </div>
-        <div class="row" data-key="main_first">
-          <div><label for="mainFirst">Main session first</label><small>For a coding agent that hands work to subagents. The main session always has room for the full context and is served first. Subagents use the model <code>qwen38-gittensor-dflash-subagent</code>: it is the same model, with the context that is left beside the main session, and its requests pause while the main session needs the room. Needs at least 2 slots.</small><small class="state" id="mainFirstNow" hidden></small></div>
-          <input class="switch" id="mainFirst" type="checkbox" role="switch">
-        </div>
-        <div class="row" data-key="ram_cache_gib">
-          <div><label for="ramCache">Sessions kept in RAM, in GiB</label><small>0 is off. A large session that another one pushed out of the GPU then comes back from RAM in about a second instead of being read again, which takes up to half a minute. About 3.5 GiB per 100,000 tokens. The RAM is taken when the model starts.</small></div>
-          <input class="short" id="ramCache" type="number" inputmode="numeric">
-          <p class="err" hidden></p>
-        </div>
-        <div class="row">
-          <div><label for="vision">Vision</label><small>The model reads images in requests, up to 4 per request. The image encoder needs up to 1.7 GiB of VRAM, so the context gets one or two steps of 32,768 tokens smaller.</small></div>
-          <input class="switch" id="vision" type="checkbox" role="switch">
-        </div>
-        <div class="row">
-          <div><label for="opencodeAdapter">OpenCode adapter (test)</label><small>Also serves a LoRA adapter that Hugging Face trained with reinforcement learning for the OpenCode coding agent, as the model <code>qwen38-gittensor-dflash-opencode</code>, always without thinking. OpenCode and T3 Code list it next to the model. It was trained on the full-precision model; on this NVFP4 build its quality is not measured. It takes 0.6 GiB of VRAM and a 660 MB download at the first start, and it slows decoding: about 29 % for its own requests, about 11 % for the others.</small></div>
-          <input class="switch" id="opencodeAdapter" type="checkbox" role="switch">
-        </div>
-        <div class="row">
-          <div><label for="fitContext">Fit the context to the free VRAM</label><small>When other programs hold VRAM, the model starts with a smaller context instead of not at all.</small></div>
-          <input class="switch" id="fitContext" type="checkbox" role="switch">
-        </div>
-        <div class="row">
-          <div><label for="autostart">Start the model with the app</label><small>Loads the model as soon as Qwen Station opens.</small></div>
+        <div class="s-row">
+          <div><label for="autostart">Start model on launch</label><small>Loads the model automatically when Qwen Station opens.</small></div>
           <input class="switch" id="autostart" type="checkbox" role="switch">
         </div>
-      </div>
-    </div>
 
-    <div class="sheet-pane" role="tabpanel" id="pane-agents" data-pane="agents" aria-labelledby="tab-agents" hidden>
-      <h3>Coding agents</h3>
-      <p class="lead">Qwen Station enters the model, its address and its context in the agents you switch on, now and at every start of the model. None is on until you choose it. It only adds its own entry: everything else in their configs stays, and the first change keeps a backup next to the file. Switched off, an agent is no longer updated and keeps its entry.</p>
-      <div class="rows first" data-key="agents">
-        <div id="agentRows"></div>
-        <p class="err" hidden></p>
-      </div>
-    </div>
-
-    <div class="sheet-pane" role="tabpanel" id="pane-app" data-pane="app" aria-labelledby="tab-app" hidden>
-      <h3>Window and app</h3>
-      <p class="lead">What Qwen Station itself does.</p>
-      <div class="rows first">
-        <div class="row" data-key="close_action">
-          <div><b id="closeTitle">When the window closes</b><small>Kept running, the model stays loaded until you choose Quit.</small></div>
-          <div class="seg pick" role="radiogroup" aria-labelledby="closeTitle">
-            <label><input type="radio" name="closeAction" value="stop"><span>Stop the model</span></label>
-            <label><input type="radio" name="closeAction" value="keep"><span>Keep it running</span></label>
+        <div class="s-row" data-key="close_action">
+          <div><b id="closeTitle">When window closes</b><small>Keep running leaves the model loaded until Quit.</small></div>
+          <div class="pick" role="radiogroup" aria-labelledby="closeTitle">
+            <label><input type="radio" name="closeAction" value="stop"><span>Stop model</span></label>
+            <label><input type="radio" name="closeAction" value="keep"><span>Keep running</span></label>
           </div>
         </div>
-        <div class="row" data-key="station_port">
-          <div><label for="stationPort">Port of this dashboard</label><small>Applies the next time Qwen Station starts.</small></div>
-          <input class="short" id="stationPort" type="number" inputmode="numeric">
-          <p class="err" hidden></p>
-        </div>
-      </div>
-    </div>
 
-    <div class="sheet-pane" role="tabpanel" id="pane-lab" data-pane="lab" aria-labelledby="tab-lab" hidden>
-      <h3>Experiments</h3>
-      <p class="lead">Passed to the server as they are. Leave both empty unless you are testing something.</p>
-      <div class="rows first">
-        <div class="row wide" data-key="extra_args">
-          <div><label for="extraArgs">Extra arguments for <code>vllm serve</code></label></div>
-          <div class="line"><input id="extraArgs" type="text" spellcheck="false" autocomplete="off"></div>
-          <p class="err" hidden></p>
-        </div>
-        <div class="row wide" data-key="extra_env">
-          <div><label for="extraEnv">Extra environment for the start script</label></div>
-          <div class="line"><input id="extraEnv" type="text" spellcheck="false" autocomplete="off" placeholder="KEY=VALUE KEY2=VALUE2"></div>
-          <p class="err" hidden></p>
+        <div class="s-row" data-key="check_updates">
+          <div>
+            <label for="checkUpdates">Automatic update checks</label>
+            <small>Checks GitHub Releases (SHA-256 verified before install).</small>
+            <small class="state" id="updateStatusText"></small>
+          </div>
+          <div class="line">
+            <button class="btn sm" id="checkUpdatesNow" type="button">Check now</button>
+            <input class="switch" id="checkUpdates" type="checkbox" role="switch">
+          </div>
         </div>
       </div>
-    </div>
+
+      <p class="note" id="reachWindows" hidden>Windows asks for admin approval once to add the firewall rule.</p>
+      <div class="caution" id="reachCaution" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><span>Shared on the network without an API key — anyone on the network can call the model.</span></div>
+      <div class="connect-mini" id="connectList"></div>
+    </section>
+
+    <details class="adv" id="advancedSection">
+      <summary>
+        <b>Engine &amp; Advanced</b>
+        <span class="adv-sum" id="advancedSummary"></span>
+      </summary>
+      <div class="adv-body">
+        <div class="adv-grid">
+          <div class="s-field" data-key="weights">
+            <label for="weights">Weights</label>
+            <select id="weights"></select>
+            <p class="err" hidden></p>
+          </div>
+          <div class="s-field" data-key="spec">
+            <label for="spec">Speculative decoding</label>
+            <select id="spec"><option value="dspine">DSpine Block 16 (fastest)</option><option value="dflash2">DFlash2 Block 8</option><option value="none">Off</option></select>
+            <p class="err" hidden></p>
+          </div>
+          <div class="s-field" data-key="kv_cache">
+            <label for="kvCache">KV cache dtype</label>
+            <select id="kvCache"><option value="nvfp4">NVFP4 (~58K tok/GiB)</option><option value="fp8">FP8 (~33K tok/GiB)</option></select>
+            <p class="err" hidden></p>
+          </div>
+          <div class="s-field">
+            <label for="precisionBoost">Precision boost (Q27_ACT_A4X2)</label>
+            <select id="precisionBoost">
+              <option value="decode">Decode (default, higher quality)</option>
+              <option value="all">All (decode + prefill)</option>
+              <option value="off">Off (1-term, max speed)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="adv-toggles">
+          <div class="adv-toggle">
+            <div><label for="vision">Vision</label><small>Enable image input for the selected model</small></div>
+            <input class="switch" id="vision" type="checkbox" role="switch">
+          </div>
+          <div class="adv-toggle">
+            <div><label for="fitContext">Auto-fit context</label><small>Lowers context if VRAM is tight</small></div>
+            <input class="switch" id="fitContext" type="checkbox" role="switch">
+          </div>
+        </div>
+
+        <div class="adv-grid" style="padding-top:8px; border-top:1px solid var(--line)">
+          <div class="s-field" data-key="api_port">
+            <label for="apiPort">API port</label>
+            <input id="apiPort" type="number" inputmode="numeric">
+            <p class="err" hidden></p>
+          </div>
+          <div class="s-field" data-key="station_port">
+            <label for="stationPort">Dashboard port</label>
+            <input id="stationPort" type="number" inputmode="numeric">
+            <p class="err" hidden></p>
+          </div>
+        </div>
+
+        <div class="adv-raw">
+          <div class="s-field" data-key="extra_args">
+            <label for="extraArgs">Extra CLI arguments</label>
+            <input id="extraArgs" type="text" spellcheck="false" autocomplete="off" placeholder="--kv-gb 14">
+            <p class="err" hidden></p>
+          </div>
+          <div class="s-field" data-key="extra_env">
+            <label for="extraEnv">Extra environment (<code>KEY=VALUE</code>)</label>
+            <input id="extraEnv" type="text" spellcheck="false" autocomplete="off" placeholder="Q27_ACT_A4X2=decode STATE_HOST_CACHE=4">
+            <p class="err" hidden></p>
+          </div>
+        </div>
+      </div>
+    </details>
   </div>
+
   <div class="sheet-foot">
     <p id="settingsMessage" role="status"></p>
     <button class="btn" id="settingsCancel" type="button">Cancel</button>
-    <button class="btn primary" id="settingsRestart" type="button" hidden>Restart the model now</button>
+    <button class="btn primary" id="settingsRestart" type="button" hidden>Restart model now</button>
     <button class="btn primary" id="settingsSave" type="button">Save</button>
   </div>
 </dialog>
@@ -549,7 +876,10 @@ const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFr
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
-const store = { state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0, range: 300, failures: 0, quit: false, heroMode: "", rate: [] };
+const store = {
+  state: null, samples: [], requests: [], log: [], lastT: 0, logSeq: 0, reqSeq: 0,
+  range: 300, chartMetric: "tps", modelFilter: "all", failures: 0, quit: false, heroMode: "", rate: [],
+};
 
 function duration(seconds) {
   seconds = Math.max(0, Math.round(seconds));
@@ -560,6 +890,10 @@ function duration(seconds) {
 function secondsText(value) {
   if (value == null) return "–";
   return value < 10 ? `${nf1.format(value)} s` : `${nf0.format(value)} s`;
+}
+function shortK(n) {
+  if (n == null) return "–";
+  return n >= 1000 ? `${n >= 10000 ? Math.round(n / 1000) : nf1.format(n / 1000)}K` : nf0.format(n);
 }
 const clock = (t) => new Date(t * 1000).toLocaleTimeString("en-GB");
 
@@ -595,7 +929,7 @@ async function refreshState() {
     for (const sample of data.samples) store.samples.push(sample);
     if (store.samples.length > 1800) store.samples.splice(0, store.samples.length - 1800);
     if (data.samples.length) store.lastT = data.samples[data.samples.length - 1].t;
-    store.requests = data.requests.concat(store.requests).slice(0, 40);
+    store.requests = data.requests.concat(store.requests).slice(0, 60);
     store.reqSeq = data.request_seq;
     if (data.log.length) appendLog(data.log);
     store.logSeq = data.log_seq;
@@ -624,7 +958,7 @@ function setStatus(tone, iconName, label, detail) {
 }
 
 const SETUP_STATES = {
-  checking: ["busy", "spin", "Checking the installation"], needed: ["warn", "warn", "Setup needed"],
+  checking: ["busy", "spin", "Checking"], needed: ["warn", "warn", "Setup needed"],
   running: ["busy", "spin", "Setting up"], failed: ["bad", "x", "Setup interrupted"],
   restart: ["warn", "warn", "Restart needed"],
 };
@@ -632,36 +966,50 @@ const inSetup = (s) => !!(s.setup && SETUP_STATES[s.setup.state]);
 
 function render() {
   const s = store.state;
+  const ready = s.state === "ready";
   const [tone, iconName, label] = (inSetup(s) ? SETUP_STATES[s.setup.state] : STATES[s.state]) || STATES.idle;
   let detail = "";
-  if (inSetup(s)) detail = s.setup.state === "running" ? `for ${duration(s.now - s.setup.started_at)}` : "";
-  else if (s.state === "ready") {
-    detail = (s.external ? "started externally, " : "") + `for ${duration(s.now - s.ready_at)}`;
-  } else if (s.state === "starting") detail = `for ${duration(s.now - s.started_at)}`;
+  if (inSetup(s)) detail = s.setup.state === "running" ? duration(s.now - s.setup.started_at) : "";
+  else if (ready) detail = (s.external ? "external · " : "") + duration(s.now - s.ready_at);
+  else if (s.state === "starting") detail = duration(s.now - s.started_at);
   setStatus(tone, iconName, label, detail);
-  document.title = `${label} · Qwen Station`;
+  document.title = `${label} · Qwen Station q27`;
   $("title").textContent = s.model.title;
-  const preset = s.presets[s.preset];
-  const build = s.facts.vllm_version ? `, vLLM ${s.facts.vllm_version}` : "";
-  const ram = s.model.ram_cache_gib ? `, ${nf0.format(s.model.ram_cache_gib)} GiB of RAM for sessions` : "";
-  const first = s.model.subagent_context ? ", main session first" : "";
-  $("subtitle").textContent = `${s.model.subtitle} on the RTX 5090, ${nf0.format(s.model.context)} tokens of context, ${s.model.max_seqs === 1 ? "1 slot" : s.model.max_seqs + " slots"}${first}${ram}${build}`;
-  $("subagentHint").hidden = !s.model.subagent_context;
-  $("subagentHint").innerHTML = s.model.subagent_context ? `Subagents: the model <code>${esc(s.model.subagent_id)}</code>, `
-    + `up to ${nf0.format(s.model.subagent_context)} tokens. The main session on <code>${esc(s.api.model)}</code> goes first.` : "";
+
+  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", mtp: "MTP", engine: "Engine drafting", none: "No spec" }[s.model.spec] || s.model.spec;
+  const activeModel = (s.models || []).find((m) => m.id === s.model.weights);
+  const wtLabel = activeModel ? activeModel.short : (s.model.weights === "gdnfp4" ? "gdnfp4" : "NVFP4");
+  const metaParts = [
+    wtLabel,
+    s.model.kv_cache.toUpperCase() + " KV",
+    specLabel,
+    s.model.max_seqs > 1 ? `${s.model.max_seqs} slots` : null,
+  ].filter(Boolean);
+  $("metaLine").textContent = metaParts.join(" · ");
+  $("subChip").hidden = !s.model.subagent_context;
+  $("subChip").textContent = s.model.subagent_context ? `Subagent ${shortK(s.model.subagent_context)}` : "";
+
+  $("endpointBar").dataset.idle = String(!ready);
+  $("liveTelemetry").hidden = !ready;
+  $("kpiTiles").hidden = !ready;
+  $("statsSection").hidden = !ready;
+
   $("baseUrl").textContent = s.api.base_url;
   $("modelId").textContent = s.api.model;
+  $("subSpan").hidden = !s.model.subagent_context;
+  $("subagentId").textContent = s.model.subagent_id || "";
   $("mockTag").hidden = !s.station.mock;
   $("netSpan").hidden = !s.api.network_url;
   $("keyNone").hidden = !!s.api.key_hint;
   $("keySet").hidden = !s.api.key_hint;
   $("keyHint").textContent = s.api.key_hint;
   $("netUrl").textContent = s.api.network_url || "";
-  const waiting = s.settings_pending && s.settings_pending.length ? "Changed settings apply when the model starts again." : "";
+  const waiting = s.settings_pending && s.settings_pending.length ? "Saved settings apply on next model start." : "";
   $("warnline").hidden = !(s.warning || waiting);
   $("warnText").textContent = s.warning || waiting;
 
   const select = $("preset");
+  select.hidden = Boolean(s.model.quant);
   if (!select.options.length) {
     for (const [key, value] of Object.entries(s.presets)) select.add(new Option(`${value.label}`, key));
   }
@@ -669,19 +1017,117 @@ function render() {
   if (running || inSetup(s)) selectedPreset = null;
   select.value = selectedPreset ?? s.preset;
   select.disabled = running || inSetup(s);
-  select.title = running ? "Stop the model to switch presets" : s.presets[select.value].note;
+  select.title = running ? "Stop the model to switch context preset" : s.presets[select.value].note;
   const primary = $("primary");
   primary.textContent = running ? "Stop" : "Start";
   primary.className = running ? "btn danger" : "btn primary";
   primary.disabled = s.state === "stopping" || s.state === "preflight" || inSetup(s);
 
   renderHero(s);
+  renderUpdate(s);
   renderGpu(s);
-  renderTiles(s);
-  renderStats(s);
+  if (ready) {
+    renderLiveSlots(s);
+    renderKvPool(s);
+    renderTiles(s);
+    renderStats(s);
+    renderPositions(s);
+  }
   renderRequests(s);
-  renderPositions(s);
+  renderModels(s);
   renderClients(s);
+}
+
+function renderUpdate(s) {
+  const u = s.update;
+  const box = $("updateBanner");
+  const stText = $("updateStatusText");
+  const chkBtn = $("checkUpdatesNow");
+  if (!u) { box.hidden = true; return; }
+
+  const busy = ["checking", "downloading", "verifying", "restarting"].includes(u.status);
+  if (chkBtn) {
+    chkBtn.disabled = busy;
+    chkBtn.textContent = u.status === "checking" ? "Checking…" : "Check now";
+  }
+  if (stText) {
+    let label = `Current: v${u.current}`;
+    let tone = "";
+    if (u.status === "checking") label += " · Checking GitHub…";
+    else if (u.status === "up_to_date") { label += " · Up to date"; tone = "ok"; }
+    else if (u.status === "available" && u.available) { label += ` · Update v${u.available.version} available`; tone = "outdated"; }
+    else if (u.status === "downloading") label += " · Downloading update…";
+    else if (u.status === "verifying") label += " · Verifying SHA-256…";
+    else if (u.status === "restarting") label += " · Restarting…";
+    else if (u.status === "error" && u.error) { label = u.error; tone = "error"; }
+    stText.textContent = label;
+    stText.dataset.s = tone;
+  }
+
+  if (u.status === "restarting" && !store.restartingForUpdate && !s.station.mock) {
+    store.restartingForUpdate = true;
+    store.quit = true;
+    const ver = u.available ? u.available.version : "the new version";
+    document.body.innerHTML = `<div class="wrap"><div class="notice" style="margin-top:20vh"><h2>Updating to Qwen Station v${esc(ver)}</h2><p>Stopping the model, installing the verified update, and restarting automatically…</p></div></div>`;
+    setTimeout(() => { try { window.close(); } catch {} }, 1800);
+    const waitNew = async () => {
+      try {
+        const res = await fetch("/api/ping", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.version && data.version !== u.current) { location.reload(); return; }
+        }
+      } catch {}
+      setTimeout(waitNew, 1500);
+    };
+    setTimeout(waitNew, 2500);
+    return;
+  }
+
+  const show = (u.status === "available" && u.available && !u.dismissed)
+    || ["downloading", "verifying", "restarting"].includes(u.status)
+    || (u.status === "error" && !!u.error);
+  box.hidden = !show;
+  if (!show) return;
+
+  const sig = JSON.stringify([u.status, u.available && u.available.version, u.progress, u.error, u.can_self_update]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.dataset.tone = u.status === "error" ? "bad" : "";
+
+  const rel = u.available;
+  const link = rel ? `<a href="${esc(rel.url)}" target="_blank" rel="noopener noreferrer">Release notes ↗</a>` : "";
+  if (u.status === "available" && rel) {
+    const size = rel.asset_size ? `${nf1.format(rel.asset_size / 1e6)} MB` : "";
+    const detail = [rel.summary || rel.title, size].filter(Boolean).join(" · ");
+    const action = u.can_self_update || s.station.mock
+      ? `<button class="btn sm primary" type="button" data-upd="install">Update &amp; restart</button>`
+      : `<a class="btn sm primary" href="${esc(rel.url)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none">Download ↗</a>`;
+    box.innerHTML = `<div class="update-main"><b>Update available: Qwen Station v${esc(rel.version)}</b>
+      <span>${esc(detail)}${link}</span></div>
+      <div class="update-actions">${action}<button class="btn sm ghost" type="button" data-upd="dismiss">Dismiss</button></div>`;
+  } else if (u.status === "downloading" || u.status === "verifying") {
+    const done = u.progress && u.progress[0] ? u.progress[0] : 0;
+    const total = u.progress && u.progress[1] ? u.progress[1] : (rel && rel.asset_size) || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const heading = u.status === "verifying"
+      ? `Verifying SHA-256 for v${esc(rel ? rel.version : "")}…`
+      : `Downloading Qwen Station v${esc(rel ? rel.version : "")}…`;
+    const sub = u.status === "verifying"
+      ? "Checking cryptographic checksum before installing."
+      : total > 0 ? `${pct}% · ${nf1.format(done / 1e6)} / ${nf1.format(total / 1e6)} MB` : "Connecting to GitHub…";
+    box.innerHTML = `<div class="update-main"><b>${heading}</b><span>${esc(sub)}</span>
+      <div class="update-prog"><div class="meter"><i style="width:${u.status === "verifying" ? 100 : pct}%"></i></div></div></div>
+      <div class="update-actions"><button class="btn sm" type="button" data-upd="cancel">Cancel</button></div>`;
+  } else if (u.status === "restarting") {
+    box.innerHTML = `<div class="update-main"><b>Installing Qwen Station v${esc(rel ? rel.version : "")}…</b>
+      <span>Stopping the current session and restarting automatically.</span></div>`;
+  } else if (u.status === "error") {
+    const retryAct = rel ? "install" : "check";
+    box.innerHTML = `<div class="update-main"><b>Update failed</b><span>${esc(u.error)}${link}</span></div>
+      <div class="update-actions"><button class="btn sm primary" type="button" data-upd="${retryAct}">Try again</button>
+      <button class="btn sm ghost" type="button" data-upd="dismiss">Dismiss</button></div>`;
+  }
 }
 
 function renderHero(s) {
@@ -691,12 +1137,20 @@ function renderHero(s) {
   if (mode !== store.heroMode) {
     store.heroMode = mode;
     if (mode === "speed") {
-      hero.innerHTML = `<div class="readout"><span class="big" id="tps">0</span><span class="unit" id="tpsUnit">tokens per second</span>
+      hero.innerHTML = `<div class="readout"><span class="big" id="tps">0</span><span class="unit" id="tpsUnit">tok/s</span>
+        <span class="submetric" id="tpsSub"></span>
         <div class="activity"><b id="actTitle"></b><span id="actText"></span></div></div>
-        <div class="chart-head"><span>Decode speed, averaged over 3 seconds</span>
-        <span class="seg" role="group" aria-label="Time range">${[[300, "5 min"], [900, "15 min"], [1800, "30 min"]].map(([v, t]) =>
-          `<button type="button" data-range="${v}" aria-pressed="${store.range === v}">${t}</button>`).join("")}</span></div>
-        <div class="chart" id="tpsChart" role="img" aria-label="Decode speed over time"></div>`;
+        <div class="chart-head">
+          <div class="chart-tools">
+            <span class="seg" role="group" aria-label="Chart metric">
+              <button type="button" data-metric="tps" aria-pressed="${store.chartMetric === "tps"}">Decode</button>
+              <button type="button" data-metric="prefill_tps" aria-pressed="${store.chartMetric === "prefill_tps"}">Prefill</button>
+            </span>
+          </div>
+          <span class="seg" role="group" aria-label="Time range">${[[300, "5m"], [900, "15m"], [1800, "30m"]].map(([v, t]) =>
+            `<button type="button" data-range="${v}" aria-pressed="${store.range === v}">${t}</button>`).join("")}</span>
+        </div>
+        <div class="chart" id="tpsChart" role="img" aria-label="Throughput over time"></div>`;
     } else if (mode === "ladder") {
       hero.innerHTML = `<div class="ladder-head"><span class="big" id="elapsed">00:00</span><span id="eta"></span></div>
         <div class="overall"><i id="overall" style="width:0"></i></div><ul class="steps" id="steps"></ul><div class="lastline" id="lastline"></div>`;
@@ -715,41 +1169,57 @@ function renderHero(s) {
 
 function renderSpeed(s) {
   const live = s.live;
-  // Between requests the readout holds the last request's pace instead of dropping to zero.
   const last = store.requests[0];
-  const idle = !live || live.activity !== "decode";
-  const held = idle && last && last.decode_tps != null;
-  $("tps").textContent = held ? nf0.format(last.decode_tps) : (live ? nf0.format(live.tps) : "–");
-  $("tpsUnit").textContent = held ? "tokens per second in the last request" : "tokens per second, live";
-  let title = "Waiting for requests", text = "Idle";
+  const isPrefill = live && live.activity === "prefill";
+  const isDecode = live && live.activity === "decode";
+  if (isPrefill && live.prefill_tps > 0) {
+    $("tps").textContent = nf0.format(live.prefill_tps);
+    $("tpsUnit").textContent = "prefill tok/s";
+  } else if (isDecode) {
+    $("tps").textContent = nf0.format(live.tps);
+    $("tpsUnit").textContent = "tok/s";
+  } else if (last && last.decode_tps != null) {
+    $("tps").textContent = nf0.format(last.decode_tps);
+    $("tpsUnit").textContent = "tok/s (last)";
+  } else {
+    $("tps").textContent = live ? nf0.format(live.tps) : "–";
+    $("tpsUnit").textContent = "tok/s";
+  }
+  const avg = s.totals && s.totals.averages;
+  $("tpsSub").innerHTML = avg && avg.decode_tps != null
+    ? `avg <b>${nf0.format(avg.decode_tps)}</b> tok/s` + (avg.prefill_tps != null ? ` · prefill <b>${shortK(Math.round(avg.prefill_tps))}/s</b>` : "")
+    : "";
+
+  let title = "Idle", text = "Waiting for requests";
   if (s.metrics_error) { title = "No metrics"; text = s.metrics_error; }
   else if (live) {
     const since = duration(s.now - live.activity_since);
-    if (live.activity === "decode") { title = "Decode running"; text = `for ${since}` + (live.waiting ? `, ${live.waiting} in the queue` : ""); }
-    else if (live.activity === "prefill") { title = "Prefill running"; text = `for ${since}. A cold prompt with more than 200K tokens takes 80 to 110 s.`; }
-    else text = `for ${since}`;
+    const slots = `${live.running}/${s.model.max_seqs} slot${s.model.max_seqs === 1 ? "" : "s"}`;
+    const q = live.waiting ? ` · ${live.waiting} queued` : "";
+    if (isDecode) { title = "Decoding"; text = `${since} · ${slots}${q}`; }
+    else if (isPrefill) { title = "Prefilling"; text = `${since} · ${slots}${q}`; }
+    else { title = "Idle"; text = `for ${since} · ${s.model.max_seqs} slot${s.model.max_seqs === 1 ? "" : "s"} ready`; }
   }
   $("actTitle").textContent = title;
   $("actText").textContent = text;
   const from = s.now - store.range;
-  const points = store.samples.filter((p) => p.t >= from).map((p) => ({ t: p.t, v: p.tps }));
-  lineChart($("tpsChart"), points, { from, to: s.now, unit: "tok/s", minMax: 100, axis: true });
+  const key = store.chartMetric;
+  const points = store.samples.filter((p) => p.t >= from).map((p) => ({ t: p.t, v: p[key] }));
+  lineChart($("tpsChart"), points, { from, to: s.now, unit: "tok/s", minMax: key === "prefill_tps" ? 2000 : 100, axis: true });
 }
 
 function renderLadder(s) {
   const elapsed = s.now - s.started_at;
   const typical = s.phases.reduce((sum, phase) => sum + phase.typical, 0);
   $("elapsed").textContent = duration(elapsed);
-  $("eta").textContent = s.setup && s.setup.fresh && !store.requests.length
-    ? "First start after setup: vLLM builds some GPU kernels once. This takes two to three minutes. Later starts take about one."
-    : elapsed <= typical * 1.4
-    ? `Model loading, this usually takes about ${Math.round(typical / 60)} minutes`
-    : "Taking longer than usual. After the cache paths change, vLLM recompiles the kernels.";
+  $("eta").textContent = elapsed <= typical * 2.5
+    ? "Loading " + s.station.engine
+    : "Loading weights from disk…";
   let done = 0;
   $("steps").innerHTML = s.phases.map((phase) => {
     let time = "";
     if (phase.status === "done") { done += phase.typical; time = secondsText(phase.seconds); }
-    else if (phase.status === "active") { done += Math.min(phase.seconds, phase.typical * .95); time = `${secondsText(phase.seconds)} of about ${phase.typical} s`; }
+    else if (phase.status === "active") { done += Math.min(phase.seconds, phase.typical * .95); time = secondsText(phase.seconds); }
     else if (phase.status === "skipped") { done += phase.typical; }
     const mark = phase.status === "done" ? "check" : phase.status === "active" ? "spin" : "dot";
     return `<li data-s="${phase.status}">${icon(mark)}<span>${esc(phase.label)}</span><span class="t">${time}</span></li>`;
@@ -764,49 +1234,75 @@ function renderNotice(s) {
   let html = "";
   const checks = (s.preflight || []).map((c) => `<li class="${c.ok ? "ok" : "no"}">${icon(c.ok ? "check" : "x")}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`).join("");
   const setup = s.setup || {};
-  if (setup.state === "checking") html = `<h2>Checking the installation</h2><p>Qwen Station checks whether the engine and the model are set up.</p>`;
-  else if (setup.state === "restart") {
-    html = `<h2>Windows needs to restart once</h2>
-      <p>WSL is installed but only becomes active after a restart. Qwen Station then opens by itself and sets up the rest. Save open work in other programs first.</p>
-      <div class="actions"><button class="btn primary" data-act="setup-restart">Restart now</button>
-        <button class="btn" data-act="setup-check">Check again without restarting</button></div>`;
-  } else if (setup.state === "needed") {
-    const update = setup.reason === "update", linux = setup.platform === "linux";
+  if (setup.state === "checking") html = `<h2>Checking installation</h2><p>Verifying the engine and model weights.</p>`;
+  else if (setup.state === "needed") {
+    const update = setup.reason === "update", models = setup.reason === "models";
     const blocked = (setup.checks || []).some((c) => c.blocking && !c.ok);
     const needs = (setup.checks || []).map((c) => { const kind = !c.ok ? "no" : c.warn ? "warn" : "ok";
       return `<li class="${kind}">${icon({ ok: "check", warn: "warn", no: "x" }[kind])}<span><b>${esc(c.label)}:</b> ${esc(c.detail)}</span></li>`; }).join("");
-    html = `<h2>${update ? "Update the engine" : "Set up Qwen Station"}</h2>
-      <p>${update ? "This version ships a newer engine. Existing parts stay. Only changed parts are downloaded."
-        : linux ? "The app sets up everything by itself in one folder: Python, vLLM and the model. Nothing is installed system-wide, except a compiler if your system has none."
-        : "The app sets up everything by itself: its own Linux environment in WSL, vLLM and the model. It changes nothing on your existing system."}</p>
-      <ul class="facts"><li><b>Download:</b> about 30 GB, 20 GB of it for the model</li>
-        <li><b>Disk space:</b> about ${linux ? 28 : 32} GB, at least ${setup.min_free_gb} GB free</li>
-        <li><b>Duration:</b> 8 to 60 minutes, depending on your connection. If interrupted, setup resumes from there later.</li></ul>
-      <ul>${needs}</ul>
-      <div class="field"><label for="setupLocation">Folder for the engine and the model</label>
-        <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update ? " disabled" : ""}>
-        <small>${linux ? "Use the same folder on retry. It keeps models in models/ and downloaded packages in cache/uv/." : `A fast SSD works best. In WSL, the Linux environment is named “${esc(setup.distro)}”.`}</small></div>
-      <p class="setup-error" id="setupStartError" role="alert" style="margin:12px 0 0" hidden></p>
-      <div class="actions"><button class="btn primary" data-act="setup"${blocked ? " disabled" : ""}>${update ? "Update" : "Set up"}</button>
-        ${blocked ? `<button class="btn" data-act="setup-check">Check again</button>` : ""}</div>`;
+    const options = (s.models || []).filter(m => m.category === "standard");
+    const featured = options.find(m => m.id === "qwen4-basalt") || options[0];
+    const others = options.filter(m => m !== featured);
+    const featuredGb = featured ? nf1.format(featured.bytes / 1e9) : "";
+    const featuredHtml = featured ? `<button class="picker-hero" type="button" data-switch-model="${esc(featured.id)}"${blocked ? " disabled" : ""}>
+      <div>
+        <div class="picker-hero-title">
+          <b>${esc(featured.label)}</b>
+          <span class="pill main">Default</span>
+          <span class="pill decode">${esc(featured.engine || "Basalt")}</span>
+        </div>
+        <p class="picker-hero-desc">${esc(featured.summary)}</p>
+        <div class="mcard-specs-row" style="margin-top:6px">
+          <span class="mspec">${esc(featured.context_label || "1M ctx")}</span>
+          <span class="mspec">${esc(featured.slots_label || "Up to 4 slots")}</span>
+          <span class="mspec">${featured.installed ? "Installed" : `${featuredGb} GB`}</span>
+        </div>
+      </div>
+      <span class="picker-hero-cta">${featured.installed ? "Start model" : "Install & start"}</span>
+    </button>` : "";
+    const tilesHtml = others.map(m => {
+      const gb = nf1.format(m.bytes / 1e9);
+      const st = m.installed ? `<span data-tone="good">Installed</span>` : `<span>${gb} GB</span>`;
+      return `<button class="picker-tile" type="button" data-switch-model="${esc(m.id)}"${blocked ? " disabled" : ""} title="${esc([m.summary, m.tradeoff].filter(Boolean).join(" "))}">
+        <div class="picker-tile-top"><b>${esc(m.label)}</b>${st}</div>
+        <div class="picker-tile-sub"><span class="mspec">${esc(m.engine || "")}</span><span class="mspec">${esc(m.context_label || "")}</span></div>
+      </button>`;
+    }).join("");
+    html = `<div class="picker-head">
+        <h2>Choose a model to start</h2>
+        <p>Click any model below. Station downloads any missing runtime and weights once, then reuses them offline.</p>
+      </div>
+      ${featuredHtml}
+      <div class="picker-grid" aria-label="Other standard models">${tilesHtml}</div>
+      <details class="setup-opts" id="setupOptions"><summary>Setup options</summary>
+        <div class="setup-opts-body">
+          ${blocked ? "" : `<ul>${needs}</ul>`}
+          <div class="field"><label for="setupLocation">Install folder</label>
+          <input id="setupLocation" type="text" spellcheck="false" autocomplete="off" value="${esc(setup.location)}"${update || models ? " disabled" : ""}></div>
+          <div><button class="btn" data-act="setup"${blocked ? " disabled" : ""}>Set up</button></div>
+        </div>
+      </details>
+      <p class="setup-error" id="setupStartError" role="alert" hidden></p>
+      ${blocked ? `<ul>${needs}</ul><div><button class="btn" data-act="setup-check">Check again</button></div>` : ""}`;
   } else if (s.state === "preflight") html = `<h2>Checking requirements</h2><p>Installation, port and free VRAM.</p>`;
-  else if (s.state === "stopping") html = `<h2>Stopping the model</h2><p>The server shuts down and frees the VRAM.</p>`;
+  else if (s.state === "stopping") html = `<h2>Stopping model</h2><p>Shutting down server and freeing VRAM.</p>`;
   else if (s.state === "blocked" && error) {
     html = `<h2>${esc(error.title)}</h2><ul>${checks}</ul>`;
     if (s.gpu_processes && s.gpu_processes.length) {
-      html += `<div class="procs">GPU memory per program (all GPUs): ${s.gpu_processes.map((p) =>
+      html += `<div class="procs">GPU memory: ${s.gpu_processes.map((p) =>
         `<span><b>${esc(p.name)}</b> ${nf1.format(p.mib / 1024)} GiB</span>`).join("")}</div>`;
     }
     html += `<div class="actions"><button class="btn primary" data-act="start">Check again and start</button>`
       + (error.forceable ? `<button class="btn" data-act="force">Start anyway</button>` : "") + `</div>`;
   } else if (s.state === "failed" && error) {
     html = `<h2>${esc(error.title)}</h2><p>${esc(error.detail)}</p>` + (error.raw ? `<pre>${esc(error.raw)}</pre>` : "")
-      + `<p>The full output is in the server log below.</p><div class="actions"><button class="btn primary" data-act="start">Restart</button></div>`;
+      + `<div class="actions"><button class="btn primary" data-act="start">Restart</button><button class="btn" data-act="open-log">View log</button></div>`;
   } else {
-    html = `<h2>The model is stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Choose a preset above and start. Loading takes about one minute.</p>
+    html = `<h2>Model stopped</h2><p>${esc(s.message && s.state === "stopped" && s.message !== "Stopped" ? s.message + ". " : "")}Pick a context preset above and click Start (~15–30 s startup).</p>
       <div class="actions"><button class="btn primary" data-act="start">Start</button></div>`;
   }
   const notice = $("notice");
+  notice.classList.toggle("notice-picker", setup.state === "needed");
   if (notice.dataset.html !== html) { notice.innerHTML = html; notice.dataset.html = html; }
 }
 
@@ -821,25 +1317,25 @@ function renderSetup(s) {
     total += step.weight;
     let time = "", share = 0;
     const p = step.progress;
-    if (step.status === "done") { share = 1; time = p ? `${gb(p[1])} GB in ${duration(step.seconds)}` : secondsText(step.seconds); }
-    else if (step.status === "skipped") { share = 1; time = "already present"; }
+    if (step.status === "done") { share = 1; time = p ? `${gb(p[1])} GB · ${duration(step.seconds)}` : secondsText(step.seconds); }
+    else if (step.status === "skipped") { share = 1; time = "present"; }
     else if (step.status === "active") {
       active = step;
       share = p && p[1] ? Math.min(.99, p[0] / p[1]) : .3;
-      time = p && p[1] ? `${gb(p[0])} of ${gb(p[1])} GB` : duration(step.seconds);
+      time = p && p[1] ? `${gb(p[0])} / ${gb(p[1])} GB` : duration(step.seconds);
     } else if (step.status === "failed") time = "failed";
     done += share * step.weight;
     const mark = { done: "check", skipped: "check", active: "spin", failed: "x" }[step.status] || "dot";
     return `<li data-s="${step.status}">${icon(mark)}<span>${esc(step.label)}</span><span class="t">${time}</span></li>`;
   }).join("");
   $("overall").style.width = `${Math.min(99, total ? (done / total) * 100 : 0)}%`;
-  let eta = failed ? "Completed steps are kept." : "Keep this window open. Completed steps are kept even if setup is interrupted.";
+  let eta = failed ? "Completed steps are kept." : "Keep this window open; downloads resume if interrupted.";
   if (active && active.progress && active.progress[1]) {
     const now = { id: active.id, bytes: active.progress[0], t: s.now };
     store.rate = store.rate.filter((r) => r.id === now.id && now.t - r.t <= 30);
     store.rate.push(now);
     const first = store.rate[0], span = now.t - first.t, speed = span >= 6 ? (now.bytes - first.bytes) / span : 0;
-    if (speed > 0) eta = `${nf1.format(speed / 1e6)} MB/s, about ${duration((active.progress[1] - now.bytes) / speed)} left for this download.`;
+    if (speed > 0) eta = `${nf1.format(speed / 1e6)} MB/s · ~${duration((active.progress[1] - now.bytes) / speed)} left`;
   }
   $("eta").textContent = eta;
   $("lastline").textContent = store.log.length ? store.log[store.log.length - 1].text : "";
@@ -853,16 +1349,18 @@ function renderSetup(s) {
 function renderGpu(s) {
   const g = s.gpu;
   $("gpuName").textContent = g ? g.name.replace("NVIDIA GeForce ", "") : "GPU";
-  $("gpuNote").textContent = g ? "" : (s.gpu_error || "no data from nvidia-smi");
+  $("gpuNote").textContent = g ? "" : (s.gpu_error || "no nvidia-smi");
   if (g) {
     const share = g.mem_used / g.mem_total;
+    const freeGib = Math.max(0, (g.mem_total - g.mem_used) / 1024);
     $("vramUsed").textContent = `${nf1.format(g.mem_used / 1024)} GiB`;
-    $("vramTotal").textContent = `of ${nf1.format(g.mem_total / 1024)} GiB`;
+    $("vramTotal").textContent = `/ ${nf1.format(g.mem_total / 1024)} GiB`;
+    $("vramFree").textContent = `${nf1.format(freeGib)} GiB free`;
     $("vramBar").style.width = `${share * 100}%`;
     $("vramBar").dataset.tone = share > .985 ? "warn" : "";
     $("utilNow").textContent = g.util == null ? "–" : `${nf0.format(g.util)}%`;
     $("powerNow").textContent = g.power == null ? "–" : `${nf0.format(g.power)} W`;
-    $("powerNote").textContent = g.power_limit ? `Power, max ${nf0.format(g.power_limit)} W` : "Power";
+    $("powerNote").textContent = g.power_limit ? `Power (${nf0.format(g.power_limit)} W)` : "Power";
     $("tempNow").textContent = g.temp == null ? "–" : `${nf0.format(g.temp)} °C`;
   }
   const from = s.now - 300;
@@ -872,129 +1370,415 @@ function renderGpu(s) {
   lineChart($("tempChart"), series("temp"), { from, to: s.now, unit: "°C", minMax: 90 });
 }
 
+function renderLiveSlots(s) {
+  const live = s.live;
+  const box = $("liveSlots");
+  const maxSlots = s.model.max_seqs || 1;
+  const running = live ? live.running : 0;
+  const waiting = live ? live.waiting : 0;
+  const prio = s.model.subagent_context ? " · main first" : "";
+  $("slotsMeta").textContent = `${running}/${maxSlots} active` + (waiting ? ` · ${waiting} queued` : "") + prio;
+  const seqs = live && live.seqs ? live.seqs : [];
+  if (!seqs.length) {
+    const blocked = live && live.blocked ? ` · ${live.blocked}` : "";
+    box.innerHTML = `<div class="slot-idle"><span>No active requests${esc(blocked)}</span><small>${maxSlots} slot${maxSlots === 1 ? "" : "s"} ready · ${shortK(s.model.context)} main${s.model.subagent_context ? ` / ${shortK(s.model.subagent_context)} subagent` : ""}</small></div>`;
+    return;
+  }
+  box.innerHTML = seqs.map((q) => {
+    const role = ["agent", "subagent"].includes(q.role) ? q.role : "main";
+    const isWait = q.state === "waiting" || q.state === "parked";
+    const phaseLabel = isWait ? q.state : q.phase;
+    const phaseCls = isWait ? "warn" : q.phase === "decode" ? "decode" : "prefill";
+    const prompt = Math.max(1, q.prompt || 1);
+    let barCache = 0, barActive = 0, rightStat = "", subLeft = "", subRight = q.age == null ? "" : `${secondsText(q.age)} elapsed`;
+    if (q.phase === "decode" && !isWait) {
+      const rate = q.tok_s || (q.decode_wall > 0.05 ? q.out / q.decode_wall : null);
+      barCache = q.max_new > 0 ? 0 : Math.min(100, (q.cached / prompt) * 100);
+      barActive = q.max_new > 0 ? Math.min(100, (q.out / q.max_new) * 100) : 100 - barCache;
+      rightStat = rate != null ? `${nf0.format(rate)} tok/s` : `${nf0.format(q.out)} tok`;
+      subLeft = `${nf0.format(q.out)}${q.max_new ? ` / ${nf0.format(q.max_new)}` : ""} out · ${shortK(q.prompt)} prompt`
+        + (q.cached ? ` (${nf0.format((q.cached / prompt) * 100)}% cached)` : "");
+      if (q.ttft != null) subRight = `TTFT ${secondsText(q.ttft)}${subRight ? " · " + subRight : ""}`;
+    } else {
+      const cached = Math.min(prompt, q.cached || 0);
+      const fed = Math.min(prompt, Math.max(cached, q.fed || 0));
+      barCache = (cached / prompt) * 100;
+      barActive = ((fed - cached) / prompt) * 100;
+      const pct = Math.round((fed / prompt) * 100);
+      rightStat = `${pct}% prefill`;
+      subLeft = `${shortK(fed)} / ${shortK(q.prompt)} prompt` + (cached ? ` · ${shortK(cached)} cached` : "");
+    }
+    const badges = [
+      `<span class="pill ${role === "subagent" ? "sub" : "main"}">${role === "agent" ? "AGENT" : role === "subagent" ? "SUB" : "MAIN"}</span>`,
+      `<span class="pill ${phaseCls}">${esc(phaseLabel)}</span>`,
+      q.preempted ? `<span class="pill warn">paused ×${q.preempted}</span>` : "",
+      q.images ? `<span class="pill">${q.images} img</span>` : "",
+    ].join("");
+    return `<div class="slot-card" data-role="${role}">
+      <div class="slot-top">${badges}<span class="slot-id">${esc(q.rid)}</span><span class="slot-stats">${esc(rightStat)}</span></div>
+      <div class="stackbar"><div class="seg-cache" style="width:${barCache.toFixed(1)}%"></div><div class="seg-active" style="width:${barActive.toFixed(1)}%"></div></div>
+      <div class="slot-sub"><span>${esc(subLeft)}</span><span>${esc(subRight)}</span></div>
+    </div>`;
+  }).join("");
+}
+
+function renderKvPool(s) {
+  const live = s.live;
+  const pool = live && live.kv_pool;
+  const cap = pool ? pool.pool_tokens : (s.facts.kv_tokens || s.model.context || 0);
+  const activeTok = pool ? pool.active_tokens : Math.round((live ? live.kv : 0) * cap);
+  const cacheTok = pool ? pool.cache_tokens : 0;
+  const freeTok = pool ? pool.free_tokens : Math.max(0, cap - activeTok);
+  const activePct = pool ? pool.active_pct * 100 : (live ? live.kv * 100 : 0);
+  const cachePct = pool ? pool.cache_pct * 100 : 0;
+  const totalPct = Math.min(100, activePct + cachePct);
+  $("kvBarActive").style.width = `${Math.min(100, activePct).toFixed(1)}%`;
+  $("kvBarCache").style.width = `${Math.min(100 - activePct, cachePct).toFixed(1)}%`;
+  $("kvPoolMeta").textContent = cap ? `${nf0.format(totalPct)}% used · ${shortK(cap)} pool` : "";
+  const ckpts = pool && pool.checkpoints != null ? `${nf0.format(pool.checkpoints)} ckpt${pool.checkpoints === 1 ? "" : "s"}` : "warm cache";
+  const evict = pool && pool.evicted != null ? `${nf0.format(pool.evicted)} evicted` : "available";
+  $("kvLegend").innerHTML = `
+    <div class="kv-item"><span class="k"><i class="dot" style="background:var(--data)"></i>Active</span><span class="v">${shortK(activeTok)}</span><small>${nf1.format(activePct)}% in slots</small></div>
+    <div class="kv-item"><span class="k"><i class="dot" style="background:var(--good)"></i>Prefix cache</span><span class="v">${shortK(cacheTok)}</span><small>${nf1.format(cachePct)}% · ${esc(ckpts)}</small></div>
+    <div class="kv-item"><span class="k"><i class="dot" style="background:var(--ink-3)"></i>Free</span><span class="v">${shortK(freeTok)}</span><small>${nf0.format(Math.max(0, 100 - totalPct))}% · ${esc(evict)}</small></div>`;
+  const from = s.now - 300;
+  const activeSeries = store.samples.filter((p) => p.t >= from).map((p) => ({ t: p.t, v: p.kv == null ? null : p.kv * 100 }));
+  const totalSeries = store.samples.filter((p) => p.t >= from).map((p) => ({
+    t: p.t, v: p.kv == null ? null : Math.min(100, (p.kv + (p.kv_cache || 0)) * 100),
+  }));
+  lineChart($("kvChart"), activeSeries, { from, to: s.now, unit: "%", fixedMax: 100, overlay: totalSeries, overlayLabel: "incl. cache" });
+}
+
 function tile(id, value, unit, note, tone) {
   const el = $(id);
   el.querySelector(".num").innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   el.querySelector("p").textContent = note || "";
   el.dataset.tone = tone || "";
 }
+function longSeconds(value) {
+  if (value == null) return "–";
+  return value < 90 ? secondsText(value) : value < 5400 ? `${nf0.format(value / 60)} min` : `${nf1.format(value / 3600)} h`;
+}
 function renderTiles(s) {
-  const t = s.totals, live = s.live, last = store.requests[0];
+  const t = s.totals, live = s.live, last = store.requests[0], a = t && t.averages;
   if (!t) {
-    for (const id of ["tileTtft", "tileCtx", "tileCache", "tileDraft", "tilePre"]) tile(id, null, "", s.state === "ready" ? "" : "once the model is running");
-    $("tileCtx").querySelector(".meter i").style.width = "0";
+    for (const id of ["tileTtft", "tilePrefill", "tileCache", "tileDraft", "tileLoad"]) tile(id, null, "", "");
     return;
   }
   tile("tileTtft", last && last.ttft_s != null ? nf1.format(last.ttft_s) : (t.ttft_avg_s != null ? nf1.format(t.ttft_avg_s) : null), "s",
-    t.requests ? `last request. Average ${secondsText(t.ttft_avg_s)} over ${nf0.format(t.requests)} ${t.requests === 1 ? "request" : "requests"}` : "no request yet");
-  const kv = live ? live.kv : 0;
-  const capacity = s.facts.kv_tokens || s.model.context;
-  tile("tileCtx", nf0.format(kv * 100), "%", `about ${nf0.format(kv * capacity)} of ${nf0.format(capacity)} tokens`);
-  $("tileCtx").querySelector(".meter i").style.width = `${Math.min(100, kv * 100)}%`;
-  tile("tileCache", t.prefix_hit_rate == null ? null : nf0.format(t.prefix_hit_rate * 100), "%", "of prompt tokens came from the cache");
-  tile("tileDraft", t.accept_length == null ? null : nf1.format(t.accept_length), "",
-    t.accept_rate == null ? "" : `${nf0.format(t.accept_rate * 100)}% of draft tokens accepted`);
-  tile("tilePre", nf0.format(t.preemptions), "", t.preemptions ? "Slows decoding down silently. Check the prefill threshold of 2048." : "none, as it should be", t.preemptions ? "warn" : "");
+    t.requests ? `avg ${secondsText(t.ttft_avg_s)} · ${nf0.format(t.requests)} reqs` : "no requests yet");
+  const livePf = live && live.activity === "prefill" && live.prefill_tps > 0;
+  const pfVal = livePf ? live.prefill_tps : (a && a.prefill_tps != null ? a.prefill_tps : null);
+  tile("tilePrefill", pfVal == null ? null : shortK(Math.round(pfVal)), pfVal == null ? "" : "tok/s",
+    livePf ? "prefilling now" : (a ? `${shortK(a.prompt_total)} prompt tok` : "prompt processing"));
+  const saved = a && a.cache_saved_s ? `saved ~${longSeconds(a.cache_saved_s)}` : "prompt tokens reused";
+  tile("tileCache", t.prefix_hit_rate == null ? null : nf0.format(t.prefix_hit_rate * 100), "%", saved);
+  tile("tileDraft", t.accept_length == null ? (s.model.spec === "none" ? "Off" : null) : nf1.format(t.accept_length),
+    t.accept_length == null ? "" : "tok/step",
+    t.accept_rate == null ? (s.model.spec === "none" ? "speculative off" : "") : `${nf0.format(t.accept_rate * 100)}% draft accepted`);
+  const uptime = Math.max(1, s.now - (s.ready_at || s.now));
+  const busy = live ? (live.busy_s || 0) : 0;
+  const duty = Math.min(100, (busy / uptime) * 100);
+  const pre = t.preemptions || 0;
+  tile("tileLoad", nf0.format(duty), "%",
+    pre ? `${nf0.format(pre)} preempted · ${longSeconds(busy)} busy` : `${longSeconds(busy)} active · 0 preempts`,
+    pre ? "warn" : "");
 }
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
-function longSeconds(value) {
-  if (value == null) return "–";
-  return value < 90 ? secondsText(value) : value < 5400 ? `${nf0.format(value / 60)} min` : `${nf1.format(value / 3600)} h`;
-}
 function renderStats(s) {
   const a = s.totals && s.totals.averages, box = $("stats");
   const speeds = store.requests.map((r) => r.decode_tps).filter((v) => v != null);
-  const sig = JSON.stringify([a, speeds.length, speeds[0], s.state]);
+  const pre = s.totals ? s.totals.preemptions : 0;
+  const sig = JSON.stringify([a, speeds.length, speeds[0], pre, s.state]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   if (!a) {
-    $("statsNote").textContent = "";
-    box.innerHTML = `<p class="empty">${s.state === "ready" ? "Averages appear after the first finished request." : "Statistics appear once the model is running."}</p>`;
+    $("statsMeta").textContent = "";
+    box.innerHTML = `<p class="empty">Session averages appear after the first completed request.</p>`;
     return;
   }
-  $("statsNote").textContent = "Means over the finished requests.";
   const finish = s.totals.finish || {};
-  const ended = [["stop", "done"], ["length", "at the length limit"], ["abort", "aborted"]]
+  const ended = [["stop", "done"], ["length", "limit"], ["abort", "aborted"]]
     .filter(([key]) => finish[key]).map(([key, label]) => `${nf0.format(finish[key])} ${label}`).join(", ");
   const recent = speeds.length > 1
-    ? `per request. Last ${speeds.length}: median ${nf0.format(median(speeds))}, best ${nf0.format(Math.max(...speeds))}` : "per request";
+    ? `median ${nf0.format(median(speeds))}, best ${nf0.format(Math.max(...speeds))}` : "mean per request";
+  $("statsMeta").textContent = `${nf0.format(a.requests)} completed` + (ended ? ` (${ended})` : "");
   const cells = [
-    ["Requests", nf0.format(a.requests), "", ended],
-    ["Average answer", nf0.format(a.output_tokens), "tokens", `prompt: ${nf0.format(a.prompt_tokens)} tokens on average`],
-    ["Average decode speed", a.decode_tps == null ? null : nf0.format(a.decode_tps), "tok/s", recent],
-    ["Reading prompts", a.prefill_tps == null ? null : nf0.format(a.prefill_tps), "tok/s", "new prompt tokens per second"],
-    ["From the cache", a.cached_total == null ? null : nf0.format(a.cached_total), "tokens",
-      a.cache_saved_s ? `saved about ${longSeconds(a.cache_saved_s)} of reading` : "prompt tokens not read again"],
-    ["Average request", a.request_s == null ? null : (a.request_s < 10 ? nf1.format(a.request_s) : nf0.format(a.request_s)), "s",
-      a.queue_s == null ? "" : a.queue_s < 0.05 ? "no wait for a slot" : `of which ${secondsText(a.queue_s)} waiting for a slot`],
-    ["Tokens in total", nf0.format(a.prompt_total + a.output_total), "",
-      `${nf0.format(a.prompt_total)} prompt, ${nf0.format(a.output_total)} output`],
+    ["Avg decode", a.decode_tps == null ? null : nf0.format(a.decode_tps), "tok/s", recent],
+    ["Avg prefill", a.prefill_tps == null ? null : nf0.format(a.prefill_tps), "tok/s", "new prompt tokens/s"],
+    ["Avg response", nf0.format(a.output_tokens), "tok", `avg prompt ${nf0.format(a.prompt_tokens)} tok`],
+    ["Cache reused", a.cached_total == null ? null : shortK(a.cached_total), "tok",
+      a.cache_saved_s ? `saved ~${longSeconds(a.cache_saved_s)}` : "skipped prefill"],
+    ["Avg latency", a.request_s == null ? null : (a.request_s < 10 ? nf1.format(a.request_s) : nf0.format(a.request_s)), "s",
+      a.queue_s == null ? "end-to-end" : a.queue_s < 0.05 ? "no queue wait" : `${secondsText(a.queue_s)} avg queue`],
+    ["Total tokens", shortK(a.prompt_total + a.output_total), "",
+      `${shortK(a.prompt_total)} in · ${shortK(a.output_total)} out`],
+    ["Preemptions", nf0.format(pre), "", pre ? "paused to prefix cache" : "none"],
   ];
   box.innerHTML = cells.map(([title, value, unit, note]) => `<div class="stat"><h3>${esc(title)}</h3>
     <span class="num">${value == null ? "–" : esc(value) + (unit ? `<small>${esc(unit)}</small>` : "")}</span><p>${esc(note || "")}</p></div>`).join("");
 }
 
 function renderRequests(s) {
+  const a = s.totals && s.totals.averages;
+  const parts = [];
+  if (store.requests.length) parts.push(`last ${Math.min(20, store.requests.length)} of ${s.totals ? nf0.format(s.totals.requests) : store.requests.length}`);
+  if (a && a.decode_tps != null) parts.push(`avg ${nf0.format(a.decode_tps)} tok/s`);
+  if (a && a.cache_saved_s) parts.push(`${longSeconds(a.cache_saved_s)} saved`);
+  $("reqSummary").textContent = parts.join(" · ");
+
   const box = $("requests");
   if (!store.requests.length) {
-    const text = s.state === "ready" ? "No request yet. Send a prompt to the model from T3 Code and it shows up here."
-      : "Requests show up here once the model is running.";
+    const text = s.state === "ready" ? "No completed requests yet." : "Start the model to see live request telemetry here.";
     if (box.dataset.sig !== text) { box.innerHTML = `<p class="empty">${text}</p>`; box.dataset.sig = text; }
     return;
   }
   const sig = `${store.requests[0].seq}:${store.requests.length}`;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
-  const finish = (row) => Object.keys(row.finish).map((k) => ({ stop: "done", length: "limit reached", abort: "aborted", tool_calls: "tool call" }[k] || k)).join(", ") || "–";
-  box.innerHTML = `<table><thead><tr><th>Time</th><th>Prompt</th><th>From cache</th><th>Output</th><th>TTFT</th><th>Speed</th><th>Finish</th></tr></thead><tbody>`
-    + store.requests.slice(0, 9).map((r) => `<tr><td>${clock(r.t)}</td><td>${nf0.format(r.prompt_tokens)}</td>
-      <td class="${r.cached_tokens ? "" : "dim"}">${r.cached_tokens == null ? "–" : nf0.format(r.cached_tokens)}</td><td>${nf0.format(r.output_tokens)}</td>
-      <td>${secondsText(r.ttft_s)}</td><td>${r.decode_tps == null ? "–" : nf0.format(r.decode_tps) + " tok/s"}</td>
-      <td>${esc(finish(r))}${r.count > 1 ? ` (${r.count} requests)` : ""}</td></tr>`).join("") + `</tbody></table>`;
+  const finish = (row) => Object.keys(row.finish).map((k) => ({ stop: "done", length: "limit", abort: "aborted", tool_calls: "tool" }[k] || k)).join(", ") || "–";
+  box.innerHTML = `<table><thead><tr><th>Time</th><th>Prompt</th><th>Cached</th><th>Output</th><th>TTFT</th><th>Prefill</th><th>Decode</th><th>Total</th><th>Finish</th></tr></thead><tbody>`
+    + store.requests.slice(0, 20).map((r) => {
+      const hitPct = r.cached_tokens != null && r.prompt_tokens > 0 ? Math.round((r.cached_tokens / r.prompt_tokens) * 100) : null;
+      const cacheCell = r.cached_tokens == null ? "–" : `${nf0.format(r.cached_tokens)}${hitPct ? ` (${hitPct}%)` : ""}`;
+      return `<tr><td>${clock(r.t)}</td><td>${nf0.format(r.prompt_tokens)}</td>
+        <td class="${r.cached_tokens ? "" : "dim"}">${cacheCell}</td><td>${nf0.format(r.output_tokens)}</td>
+        <td>${secondsText(r.ttft_s)}</td>
+        <td class="${r.prefill_tps ? "" : "dim"}">${r.prefill_tps == null ? "–" : shortK(Math.round(r.prefill_tps)) + "/s"}</td>
+        <td>${r.decode_tps == null ? "–" : nf0.format(r.decode_tps) + " tok/s"}</td>
+        <td class="dim">${secondsText(r.e2e_s)}</td>
+        <td>${esc(finish(r))}${r.count > 1 ? ` (×${r.count})` : ""}</td></tr>`;
+    }).join("") + `</tbody></table>`;
 }
 
 function renderPositions(s) {
   const rates = s.totals && s.totals.accept_per_pos ? s.totals.accept_per_pos : [];
-  barChart($("posChart"), rates);
+  $("posWrap").hidden = !rates.length;
+  if (rates.length) barChart($("posChart"), rates);
 }
 
-// How to pick the model in each agent once it is entered. Plain text with code tags, no user data.
-const AGENT_HOW = {
-  t3code: "Choose OpenCode or Pi as the provider, then the model <code>vllm/qwen38-gittensor-dflash</code>.",
-  opencode: "Pick <code>vLLM RTX 5090</code> in the model list (<code>/models</code>).",
-  pi: "<code>/model</code>, then <code>vllm/qwen38-gittensor-dflash</code>.",
-  deepseek: "Pick <code>vLLM RTX 5090</code> in the model selector.",
-  copilot: "In the chat's model picker, under <code>Qwen Station</code>.",
+const AGENT_STATE = { ok: "Configured", outdated: "Updates on start", missing: "Not installed", error: "Failed" };
+
+const QWEN4_COMPACT_DESC = {
+  qwen4: "Balanced 4-bit GGUF with MTP head and vision projector.",
+  "qwen4-q6": "Higher-precision 6-bit GGUF with Q8 MTP head and vision.",
+  "qwen4-q8": "Near-lossless 8-bit GGUF with Q8 MTP head and vision.",
+  "qwen4-nvfp4": "Calibrated RadixArk NVFP4 with FP8 embeddings and embedded MTP.",
 };
-// What each agent gets, for the settings.
-const AGENT_WHAT = {
-  t3code: "T3 Code runs OpenCode and Pi: switched on, it keeps their entries up to date, whether or not they are switched on themselves.",
-  opencode: "The provider vllm in opencode.json, with the reasoning levels this model knows. An API key is named by its file, not written in.",
-  pi: "The provider vllm in Pi's models.json.",
-  deepseek: "A provider of its own, qwen-station, in the desktop profile (cordis.patch.yml). An API key goes into its .env file, by name.",
-  copilot: "A Custom Endpoint group named Qwen Station in VS Code's chat models. VS Code keeps an API key itself and asks for it once.",
-};
-const AGENT_STATE = { ok: "Entered", outdated: "Entered at the next start of the model", missing: "Not on this computer; entered once it is installed",
-  error: "Could not be entered" };
+
+function modelCardParts(m, ready, loading, busy) {
+  const gb = nf1.format(m.bytes / 1e9);
+  const isLoaded = m.active && ready;
+  const isLoading = m.active && loading;
+  let stateLabel = `${gb} GB`, stateTone = "";
+  if (m.downloading) { stateLabel = "Downloading…"; stateTone = "busy"; }
+  else if (m.switching) { stateLabel = "Switching…"; stateTone = "busy"; }
+  else if (isLoaded) { stateLabel = "Loaded"; stateTone = "good"; }
+  else if (isLoading) { stateLabel = "Loading…"; stateTone = "busy"; }
+  else if (m.installed) { stateLabel = "Installed"; stateTone = "good"; }
+
+  let progHtml = "";
+  if (m.downloading) {
+    const done = m.progress && m.progress[0] ? m.progress[0] : 0;
+    const total = m.progress && m.progress[1] ? m.progress[1] : m.bytes;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    progHtml = `<div class="mcard-prog"><div class="meter"><i style="width:${pct}%"></i></div><small>${pct}% · ${nf1.format(done / 1e9)} / ${nf1.format(total / 1e9)} GB</small></div>`;
+  }
+
+  let actionHtml = "";
+  if (m.downloading) {
+    actionHtml = `<button class="btn sm" type="button" data-cancel-model="1">Cancel</button>`;
+  } else if (m.switching) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Switching…</button>`;
+  } else if (isLoaded) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Loaded</button>`;
+  } else if (isLoading) {
+    actionHtml = `<button class="btn sm" type="button" disabled>Loading…</button>`;
+  } else if (m.installed) {
+    actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busy ? "disabled" : ""}>Load model</button>`;
+  } else {
+    actionHtml = `<button class="btn sm primary" type="button" data-switch-model="${esc(m.id)}" ${busy ? "disabled" : ""}>Download &amp; load</button>`;
+  }
+  return { gb, stateLabel, stateTone, progHtml, actionHtml };
+}
+
+function renderHeroModelCard(m, ready, loading, busy) {
+  const { gb, stateLabel, stateTone, progHtml, actionHtml } = modelCardParts(m, ready, loading, busy);
+  return `<article class="mcard mcard-hero" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
+    <div class="mcard-hero-main">
+      <div class="mcard-top">
+        <h3>${esc(m.label)}</h3>
+        ${m.badge ? `<span class="pill main">${esc(m.badge)}</span>` : ""}
+        <span class="pill decode">${esc(m.engine || "Basalt")}</span>
+      </div>
+      <p class="mcard-desc">${esc(m.summary)} ${esc(m.tradeoff)}</p>
+      <div class="mcard-specs-row">
+        <span class="mspec">${esc(m.context_label || "1M ctx")}</span>
+        <span class="mspec">${esc(m.slots_label || "Up to 4 slots")}</span>
+        <span class="mspec">NVFP4 KV · MTP 8</span>
+        <span class="mspec">${gb} GB disk</span>
+      </div>
+      ${progHtml}
+    </div>
+    <div class="mcard-hero-side">
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
+}
+
+function renderCompactQwen4Card(m, ready, loading, busy) {
+  const { gb, stateLabel, stateTone, progHtml, actionHtml } = modelCardParts(m, ready, loading, busy);
+  const desc = QWEN4_COMPACT_DESC[m.id] || m.summary;
+  return `<article class="mcard mcard-compact" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
+    <div class="mcard-top">
+      <h4>${esc(m.quant || m.short)}</h4>
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
+    </div>
+    <p class="mcard-desc">${esc(desc)}</p>
+    ${progHtml}
+    <div class="mcard-foot">
+      <span class="mcard-specs">${gb} GB · ${esc(m.context_label || "1M ctx")}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
+}
+
+function renderStandardModelCard(m, ready, loading, busy, toneClass, showRepo) {
+  const { gb, stateLabel, stateTone, progHtml, actionHtml } = modelCardParts(m, ready, loading, busy);
+  return `<article class="mcard" data-model-id="${esc(m.id)}" data-active="${m.active}" data-downloading="${m.downloading}">
+    <div class="mcard-top">
+      <h3>${esc(m.label)}</h3>
+      ${m.badge ? `<span class="pill ${toneClass[m.tone] || "main"}">${esc(m.badge)}</span>` : ""}
+      <span class="mcard-state" data-tone="${stateTone}">${esc(stateLabel)}</span>
+    </div>
+    <p class="mcard-desc">${esc(m.summary)}</p>
+    <div class="mcard-meta">
+      <span>${esc(m.tradeoff)}</span>
+      ${showRepo ? `<code>${esc(m.repo)}</code>` : ""}
+    </div>
+    ${progHtml}
+    <div class="mcard-foot">
+      <span class="mcard-specs">${gb} GB · ${nf1.format(m.vram_gib)} GiB VRAM · ${esc(m.context_label || "262K ctx")}</span>
+      <div class="mcard-actions">${actionHtml}</div>
+    </div>
+  </article>`;
+}
+
+function renderModels(s) {
+  const models = s.models || [];
+  const section = $("modelsSection");
+  section.hidden = !models.length;
+  if (!models.length) return;
+  const ready = s.state === "ready";
+  const loading = ["starting", "preflight", "stopping"].includes(s.state);
+  const busyDownload = !!(s.setup && s.setup.state === "running");
+  const busySwitch = ["preflight", "stopping"].includes(s.state) || models.some((m) => m.switching);
+  const busy = busyDownload || busySwitch;
+  const active = models.find((m) => m.active);
+  $("activeModelChip").textContent = active ? `Active: ${active.label}` : "";
+
+  const filter = store.modelFilter || "all";
+  const counts = {
+    all: models.length,
+    qwen4: models.filter((m) => (m.family || (m.id.startsWith("qwen4") ? "qwen4" : "qwen38")) === "qwen4").length,
+    qwen38: models.filter((m) => (m.family || (m.id.startsWith("qwen4") ? "qwen4" : "qwen38")) === "qwen38").length,
+    installed: models.filter((m) => m.installed).length,
+  };
+  const labels = { all: `All (${counts.all})`, qwen4: `Qwen4 (${counts.qwen4})`, qwen38: `Qwen3.8 (${counts.qwen38})`, installed: `Installed (${counts.installed})` };
+  for (const btn of $("modelFilter").querySelectorAll("[data-mfilter]")) {
+    const k = btn.dataset.mfilter;
+    btn.textContent = labels[k];
+    btn.setAttribute("aria-pressed", String(k === filter));
+  }
+
+  const sig = JSON.stringify({
+    state: s.state,
+    setup: s.setup && s.setup.state,
+    filter,
+    models: models.map((m) => [m.id, m.installed, m.active, m.switching, m.downloading, m.progress]),
+  });
+  const extraBox = $("extraModels");
+  if (extraBox.dataset.sig === sig) return;
+  extraBox.dataset.sig = sig;
+
+  const matches = (m) => {
+    const fam = m.family || (m.id.startsWith("qwen4") ? "qwen4" : "qwen38");
+    if (filter === "qwen4") return fam === "qwen4";
+    if (filter === "qwen38") return fam === "qwen38";
+    if (filter === "installed") return !!m.installed;
+    return true;
+  };
+
+  const toneClass = { warn: "warn", accent: "main", sub: "sub", good: "decode" };
+  const std = models.filter((m) => m.category === "standard" && matches(m));
+  const basaltModel = std.find((m) => m.id === "qwen4-basalt");
+  const qwen4Gguf = std.filter((m) => m.id !== "qwen4-basalt" && (m.family === "qwen4" || m.id.startsWith("qwen4")));
+  const qwen38Std = std.filter((m) => m.id !== "qwen4-basalt" && !(m.family === "qwen4" || m.id.startsWith("qwen4")));
+
+  const stdParts = [];
+  if (basaltModel) {
+    stdParts.push(renderHeroModelCard(basaltModel, ready, loading, busy));
+  }
+  if (qwen4Gguf.length) {
+    stdParts.push(`<div class="mgroup">
+      <div class="mgroup-head">
+        <h3>Qwen4 35B A3B · llama.cpp</h3>
+        <span>1M context · NVFP4 KV · CPU+GPU MoE offload</span>
+      </div>
+      <div class="mgrid-4">${qwen4Gguf.map((m) => renderCompactQwen4Card(m, ready, loading, busy)).join("")}</div>
+    </div>`);
+  }
+  if (qwen38Std.length) {
+    stdParts.push(`<div class="mgroup">
+      <div class="mgroup-head">
+        <h3>Qwen3.8 27B · q27 Native</h3>
+        <span>262K context · ~500 tok/s · DSpine speculative decode &amp; subagent mode</span>
+      </div>
+      <div class="model-grid">${qwen38Std.map((m) => renderStandardModelCard(m, ready, loading, busy, toneClass, false)).join("")}</div>
+    </div>`);
+  }
+
+  const hideStd = s.setup?.state === "needed";
+  $("stdModels").hidden = hideStd || !stdParts.length;
+  $("stdModels").innerHTML = stdParts.join("");
+
+  const extras = models.filter((m) => m.category === "extra" && matches(m));
+  $("extraGroup").hidden = !extras.length;
+  extraBox.innerHTML = extras.map((m) => renderStandardModelCard(m, ready, loading, busy, toneClass, true)).join("");
+
+  $("modelsEmpty").hidden = (!hideStd && stdParts.length > 0) || extras.length > 0;
+}
+
 function renderClients(s) {
+  $("subagentHint").hidden = !s.model.subagent_context;
+  $("subagentHint").innerHTML = s.model.subagent_context
+    ? `Subagent model: <code>${esc(s.model.subagent_id)}</code> (up to ${nf0.format(s.model.subagent_context)} tok). Main on <code>${esc(s.api.model)}</code> goes first.` : "";
   const entries = Object.values(s.clients || {});
-  const sig = JSON.stringify(entries);
+  const chosen = entries.filter((c) => c.selected !== false);
+  const sig = JSON.stringify([entries, s.api.model]);
   const box = $("clients");
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
-  const chosen = entries.filter((c) => c.selected !== false);
   if (!chosen.length) {
-    box.innerHTML = `<p class="hint">${s.station.mock ? "Mock mode does not touch any agent configs."
-      : entries.length ? "No agent is switched on, so Qwen Station changes no agent config." : "Checked at start."}</p>`;
+    box.innerHTML = `<p class="empty">${s.station.mock ? "Mock mode leaves agent configs untouched."
+      : "No coding agents selected. Click “Configure” to enable automatic sync."}</p>`;
     return;
   }
+  const agentHow = {
+    t3code: `OpenCode or Pi → <code>vllm/${esc(s.api.model)}</code>`,
+    opencode: "Pick <code>Qwen Station q27 RTX 5090</code> in <code>/models</code>",
+    pi: `<code>/model</code> → <code>vllm/${esc(s.api.model)}</code>`,
+    deepseek: "Pick <code>Qwen Station q27 RTX 5090</code>",
+    copilot: "Chat model picker → <code>Qwen Station</code>",
+  };
   const mark = { ok: "check", error: "x", outdated: "warn", missing: "warn" };
   box.innerHTML = chosen.map((c) => `<div class="client" data-s="${esc(c.status)}">${icon(mark[c.status] || "dot")}
-    <div><b>${esc(c.client)}</b>: ${esc(c.detail)}${c.status === "ok" && AGENT_HOW[c.id] ? `<small>${AGENT_HOW[c.id]}</small>` : ""}<span>${esc(c.path)}</span></div></div>`).join("");
+    <div><b>${esc(c.client)}</b> · ${esc(c.detail)}${c.status === "ok" && agentHow[c.id] ? `<small>${agentHow[c.id]}</small>` : ""}<span>${esc(c.path)}</span></div></div>`).join("");
 }
 
 /* ---------- log ---------- */
@@ -1011,6 +1795,12 @@ function appendLog(lines) {
     row.className = line.level;
     row.textContent = line.text;
     box.appendChild(row);
+    if (line.level === "error" || line.level === "warn") {
+      if (line.level === "error" || $("logAlert").dataset.tone !== "bad") {
+        $("logAlert").dataset.tone = line.level === "error" ? "bad" : "warn";
+        $("logAlert").hidden = false;
+      }
+    }
   }
   while (store.log.length > 700) { store.log.shift(); box.removeChild(box.firstChild); }
   applyLogFilter();
@@ -1038,24 +1828,34 @@ function showTip(x, y, html) {
 }
 const hideTip = () => { tip.style.display = "none"; };
 
-function lineChart(el, points, opts) {
-  const width = el.clientWidth, height = el.clientHeight;
-  if (!width || !height) return;
-  const axis = !!opts.axis;
-  const pad = axis ? { l: 34, r: 6, t: 8, b: 20 } : { l: 0, r: 0, t: 4, b: 4 };
-  const values = points.map((p) => p.v).filter((v) => v != null);
-  const max = opts.fixedMax || niceMax(Math.max(opts.minMax || 0, ...values, 1));
-  const x = (t) => pad.l + ((t - opts.from) / (opts.to - opts.from)) * (width - pad.l - pad.r);
-  const y = (v) => pad.t + (1 - v / max) * (height - pad.t - pad.b);
-  let line = "", area = "", open = false, firstX = 0, lastX = 0;
+function buildPaths(points, x, y, max) {
+  let line = "", area = "", open = false, lastX = 0;
   for (const p of points) {
     if (p.v == null) { if (open) { area += `L${lastX.toFixed(1)} ${y(0).toFixed(1)}Z`; open = false; } continue; }
     const px = x(p.t), py = y(Math.min(p.v, max));
-    if (!open) { line += `M${px.toFixed(1)} ${py.toFixed(1)}`; area += `M${px.toFixed(1)} ${y(0).toFixed(1)}L${px.toFixed(1)} ${py.toFixed(1)}`; firstX = px; open = true; }
+    if (!open) { line += `M${px.toFixed(1)} ${py.toFixed(1)}`; area += `M${px.toFixed(1)} ${y(0).toFixed(1)}L${px.toFixed(1)} ${py.toFixed(1)}`; open = true; }
     else { line += `L${px.toFixed(1)} ${py.toFixed(1)}`; area += `L${px.toFixed(1)} ${py.toFixed(1)}`; }
     lastX = px;
   }
   if (open) area += `L${lastX.toFixed(1)} ${y(0).toFixed(1)}Z`;
+  return { line, area };
+}
+
+function lineChart(el, points, opts) {
+  const width = el.clientWidth, height = el.clientHeight;
+  if (!width || !height) return;
+  const axis = !!opts.axis;
+  const pad = axis ? { l: 38, r: 6, t: 8, b: 18 } : { l: 0, r: 0, t: 3, b: 3 };
+  const values = points.map((p) => p.v).filter((v) => v != null);
+  const max = opts.fixedMax || niceMax(Math.max(opts.minMax || 0, ...values, 1));
+  const x = (t) => pad.l + ((t - opts.from) / (opts.to - opts.from)) * (width - pad.l - pad.r);
+  const y = (v) => pad.t + (1 - v / max) * (height - pad.t - pad.b);
+  const main = buildPaths(points, x, y, max);
+  let overlaySvg = "";
+  if (opts.overlay) {
+    const ov = buildPaths(opts.overlay, x, y, max);
+    overlaySvg = `<path d="${ov.area}" fill="var(--good-soft)"/><path d="${ov.line}" fill="none" stroke="var(--good)" stroke-width="1.2" stroke-opacity=".7"/>`;
+  }
   let grid = "";
   if (axis) {
     for (const fraction of [0, .5, 1]) {
@@ -1064,14 +1864,19 @@ function lineChart(el, points, opts) {
         + `<text x="${pad.l - 6}" y="${gy + 4}" text-anchor="end">${nf0.format(max * fraction)}</text>`;
     }
     const minutes = Math.round((opts.to - opts.from) / 60);
-    grid += `<text x="${pad.l}" y="${height - 4}">${minutes} min ago</text><text x="${width - pad.r}" y="${height - 4}" text-anchor="end">now</text>`;
+    grid += `<text x="${pad.l}" y="${height - 3}">${minutes}m ago</text><text x="${width - pad.r}" y="${height - 3}" text-anchor="end">now</text>`;
   } else {
     grid = `<line x1="0" x2="${width}" y1="${y(0)}" y2="${y(0)}" stroke="var(--grid)" stroke-width="1"/>`;
   }
-  el.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${grid}
-    <path d="${area}" fill="var(--data-soft)"/><path d="${line}" fill="none" stroke="var(--data)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-    <g class="hover" style="display:none"><line y1="${pad.t}" y2="${height - pad.b}" stroke="var(--ink-3)" stroke-width="1"/><circle r="4" fill="var(--data)" stroke="var(--panel)" stroke-width="2"/></g></svg>`;
-  el._chart = { points: points.filter((p) => p.v != null), x, y, max, unit: opts.unit };
+  el.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${grid}${overlaySvg}
+    <path d="${main.area}" fill="var(--data-soft)"/><path d="${main.line}" fill="none" stroke="var(--data)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+    <g class="hover" style="display:none"><line y1="${pad.t}" y2="${height - pad.b}" stroke="var(--ink-3)" stroke-width="1"/><circle r="3.5" fill="var(--data)" stroke="var(--panel)" stroke-width="2"/></g></svg>`;
+  el._chart = {
+    points: points.filter((p) => p.v != null),
+    overlay: opts.overlay ? opts.overlay.filter((p) => p.v != null) : null,
+    overlayLabel: opts.overlayLabel || "",
+    x, y, max, unit: opts.unit,
+  };
   if (!el._bound) {
     el._bound = true;
     el.addEventListener("mousemove", (event) => {
@@ -1079,31 +1884,36 @@ function lineChart(el, points, opts) {
       if (!chart || !chart.points.length) return;
       const rect = el.getBoundingClientRect();
       const mx = event.clientX - rect.left;
-      let best = chart.points[0], gap = Infinity;
-      for (const p of chart.points) { const d = Math.abs(chart.x(p.t) - mx); if (d < gap) { gap = d; best = p; } }
+      let best = chart.points[0], bestIdx = 0, gap = Infinity;
+      chart.points.forEach((p, idx) => { const d = Math.abs(chart.x(p.t) - mx); if (d < gap) { gap = d; best = p; bestIdx = idx; } });
       const hover = el.querySelector(".hover");
       if (!hover) return;
-      el._hover = best.t;
       hover.style.display = "";
       const px = chart.x(best.t), py = chart.y(Math.min(best.v, chart.max));
-      hover.firstElementChild.setAttribute("x1", px); hover.firstElementChild.setAttribute("x2", px);
-      hover.lastElementChild.setAttribute("cx", px); hover.lastElementChild.setAttribute("cy", py);
-      showTip(event.clientX, event.clientY, `<b>${nf0.format(best.v)} ${esc(chart.unit)}</b><span>${clock(best.t)}</span>`);
+      hover.querySelector("line").setAttribute("x1", px);
+      hover.querySelector("line").setAttribute("x2", px);
+      hover.querySelector("circle").setAttribute("cx", px);
+      hover.querySelector("circle").setAttribute("cy", py);
+      const ov = chart.overlay && chart.overlay[bestIdx];
+      const extra = ov && chart.overlayLabel ? ` · ${nf0.format(ov.v)} ${esc(chart.unit)} ${esc(chart.overlayLabel)}` : "";
+      showTip(event.clientX, event.clientY, `<b>${nf0.format(best.v)} ${esc(chart.unit)}${extra}</b><span>${clock(best.t)}</span>`);
     });
-    el.addEventListener("mouseleave", () => { const hover = el.querySelector(".hover"); if (hover) hover.style.display = "none"; hideTip(); });
+    el.addEventListener("mouseleave", () => {
+      const hover = el.querySelector(".hover");
+      if (hover) hover.style.display = "none";
+      hideTip();
+    });
   }
 }
 
 function barChart(el, rates) {
-  const width = el.clientWidth, height = el.clientHeight;
-  if (!width || !height) return;
-  const sig = `${width}x${height}:${rates.join(",")}`;
+  const sig = rates.map((r) => r.toFixed(3)).join(",");
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
-  if (!rates.length) { el.innerHTML = `<p class="empty">No draft rounds measured yet.</p>`; return; }
-  const pad = { l: 34, r: 4, t: 20, b: 22 };
+  const width = el.clientWidth || 520, height = el.clientHeight || 145;
+  const pad = { l: 34, r: 10, t: 18, b: 22 };
   const slot = (width - pad.l - pad.r) / rates.length;
-  const bar = Math.min(46, slot - 2);  /* 2px surface gap between neighbours */
+  const bar = Math.min(44, slot - 2);
   const y = (v) => pad.t + (1 - v) * (height - pad.t - pad.b);
   let svg = "";
   for (const fraction of [0, .5, 1]) {
@@ -1113,11 +1923,11 @@ function barChart(el, rates) {
   rates.forEach((rate, index) => {
     const bx = pad.l + slot * index + (slot - bar) / 2, top = y(rate), h = Math.max(0, y(0) - top), r = Math.min(4, h);
     svg += `<path data-i="${index}" d="M${bx} ${y(0)}V${top + r}q0 ${-r} ${r} ${-r}H${bx + bar - r}q${r} 0 ${r} ${r}V${y(0)}Z" fill="var(--data)"/>`
-      + `<text x="${bx + bar / 2}" y="${top - 6}" text-anchor="middle" style="fill:var(--ink-2)">${nf0.format(rate * 100)}</text>`
-      + `<text x="${bx + bar / 2}" y="${height - 5}" text-anchor="middle">${index + 1}</text>`
+      + `<text x="${bx + bar / 2}" y="${top - 5}" text-anchor="middle" style="fill:var(--ink-2)">${nf0.format(rate * 100)}</text>`
+      + `<text x="${bx + bar / 2}" y="${height - 4}" text-anchor="middle">${index + 1}</text>`
       + `<rect data-i="${index}" x="${pad.l + slot * index}" y="${pad.t}" width="${slot}" height="${height - pad.t - pad.b}" fill="transparent"/>`;
   });
-  el.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Acceptance by draft position: ${rates.map((r, i) => `position ${i + 1} ${Math.round(r * 100)} percent`).join(", ")}">${svg}</svg>`;
+  el.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Acceptance by draft position">${svg}</svg>`;
   el.onmousemove = (event) => {
     const index = event.target.dataset ? event.target.dataset.i : undefined;
     if (index === undefined) { hideTip(); return; }
@@ -1166,7 +1976,13 @@ async function startSetup() {
 }
 $("hero").addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.id === "setupLocation") startSetup(); });
 $("hero").addEventListener("click", async (event) => {
+  const choice = event.target.closest("[data-switch-model]");
+  if (choice) { await switchModel(choice); return; }
   const button = event.target.closest("[data-act]");
+  if (button && button.dataset.act === "open-log") {
+    $("logSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
   if (button && button.dataset.act === "setup") { startSetup(); return; }
   if (button && button.dataset.act === "setup-check") { act("/api/setup/check"); return; }
   if (button && button.dataset.act === "setup-restart") {
@@ -1182,6 +1998,13 @@ $("hero").addEventListener("click", async (event) => {
   if (range) {
     store.range = Number(range.dataset.range);
     for (const b of $("hero").querySelectorAll("[data-range]")) b.setAttribute("aria-pressed", String(b === range));
+    if (store.state) renderSpeed(store.state);
+    return;
+  }
+  const metric = event.target.closest("[data-metric]");
+  if (metric) {
+    store.chartMetric = metric.dataset.metric;
+    for (const b of $("hero").querySelectorAll("[data-metric]")) b.setAttribute("aria-pressed", String(b === metric));
     if (store.state) renderSpeed(store.state);
   }
 });
@@ -1200,22 +2023,111 @@ document.addEventListener("click", (event) => {
   const button = event.target.closest("[data-copy]");
   if (button) copyText(button, $(button.dataset.copy));
 });
-/* ---------- settings ---------- */
+$("copyLog").addEventListener("click", () => copyText($("copyLog"), $("log")));
+$("updateBanner").addEventListener("click", async (event) => {
+  const btn = event.target.closest("[data-upd]");
+  if (!btn || btn.disabled) return;
+  const kind = btn.dataset.upd;
+  if (kind === "install") {
+    const s = store.state;
+    if (s && s.state === "ready" && s.live && s.live.running > 0) {
+      if (!confirm("A request is currently running. Stop the model, install the update, and restart?")) return;
+    }
+    btn.disabled = true;
+    if (!await act("/api/update/install")) btn.disabled = false;
+  } else if (kind === "cancel") {
+    await act("/api/update/cancel");
+  } else if (kind === "dismiss") {
+    await act("/api/update/dismiss");
+  } else if (kind === "check") {
+    await act("/api/update/check");
+  }
+});
+$("checkUpdatesNow").addEventListener("click", () => act("/api/update/check"));
+$("modelsSection").addEventListener("click", async (event) => {
+  const filterBtn = event.target.closest("[data-mfilter]");
+  if (filterBtn) {
+    store.modelFilter = filterBtn.dataset.mfilter;
+    if (store.state) renderModels(store.state);
+    return;
+  }
+  const cancelBtn = event.target.closest("[data-cancel-model]");
+  if (cancelBtn) {
+    if (confirm("Cancel model download? Already downloaded files are kept and resume later.")) act("/api/setup/cancel");
+    return;
+  }
+  const btn = event.target.closest("[data-switch-model]");
+  await switchModel(btn);
+});
+async function switchModel(btn) {
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.switchModel;
+  const s = store.state;
+  const target = s && (s.models || []).find((m) => m.id === id);
+  if (!target) return;
+  if (s.state === "ready" && s.live && s.live.running > 0) {
+    if (!confirm(`A request is running. Stop the current model and switch to ${target.label}?`)) return;
+  }
+  btn.disabled = true;
+  const body = { weights: id };
+  const folder = $("setupLocation");
+  if (folder && !folder.disabled && folder.value !== s.setup.location) body.location = folder.value;
+  if (!await act("/api/model/switch", body)) btn.disabled = false;
+}
+
+/* ---------- simplified settings ---------- */
 const sheet = $("settings");
 let settingsData = null;
-// The key in the form: undefined = as it is saved, "" = remove it, anything else = a new one, shown this once.
 let keyDraft;
 const LOCAL = "127.0.0.1", ANY = "0.0.0.0";
 const radio = (name) => (sheet.querySelector(`input[name="${name}"]:checked`) || {}).value;
 const setRadio = (name, value) => { for (const input of sheet.querySelectorAll(`input[name="${name}"]`)) input.checked = input.value === value; };
 
-function showPane(name) {
-  for (const tab of sheet.querySelectorAll("[data-tab]")) {
-    const on = tab.dataset.tab === name;
-    tab.setAttribute("aria-selected", String(on));
-    tab.tabIndex = on ? 0 : -1;
+const PROFILES = {
+  fast: { weights: "gittensor", spec: "dspine", kv_cache: "nvfp4", slots: 1, main_first: false, subagent_context: 0, precision: "decode" },
+  quality: { weights: "gdnfp4", spec: "dspine", kv_cache: "fp8", slots: 1, main_first: false, subagent_context: 0, precision: "decode" },
+  multi: { weights: "gittensor", spec: "dspine", kv_cache: "nvfp4", slots: 2, main_first: true, subagent_context: 0, precision: "decode" },
+};
+
+function readA4x2(envText) {
+  for (const part of String(envText || "").trim().split(/\s+/)) {
+    const m = /^Q27_ACT_A4X2=(.+)$/i.exec(part);
+    if (m) {
+      const val = m[1].trim().toLowerCase();
+      if (val === "off" || val === "0") return "off";
+      if (val === "all" || val === "1") return "all";
+      if (val === "decode" || val === "2") return "decode";
+    }
   }
-  for (const pane of sheet.querySelectorAll("[data-pane]")) pane.hidden = pane.dataset.pane !== name;
+  return "decode";
+}
+function writeA4x2(envText, mode) {
+  const kept = String(envText || "").trim().split(/\s+/).filter((p) => p && !/^Q27_ACT_A4X2=/i.test(p));
+  if (mode === "off" || mode === "all") kept.push(`Q27_ACT_A4X2=${mode}`);
+  return kept.join(" ");
+}
+function applyProfile(name) {
+  const p = PROFILES[name];
+  if (!p) return;
+  const current = settingsData.weights_options?.find((o) => o.id === $("weights").value);
+  if (current?.quant) {
+    const basalt = current.id === "qwen4-basalt";
+    const mode = { fast: "throughput", quality: "coding", multi: "coding-agents" }[name];
+    if (!basalt) $("qwen4Profile").value = mode;
+    $("slots").value = String(name === "multi" ? current.modes[mode].slots : 1);
+    if (name !== "multi") $("spec").value = name === "fast" ? "dspine" : "none";
+    edited();
+    return;
+  }
+  $("weights").value = p.weights;
+  $("spec").value = p.spec;
+  $("kvCache").value = p.kv_cache;
+  $("slots").value = String(p.slots);
+  $("mainFirst").checked = p.main_first;
+  $("subagentContext").value = String(p.subagent_context);
+  $("precisionBoost").value = p.precision;
+  $("extraEnv").value = writeA4x2($("extraEnv").value, p.precision);
+  edited();
 }
 function chosenHost() {
   const reach = radio("reach");
@@ -1227,49 +2139,111 @@ function newKey() {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   return "qs-" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-// Everything that follows from the values in the form: hidden parts, the summaries on the left, the client box.
 function updateSettings() {
   const reach = radio("reach"), host = chosenHost(), port = $("apiPort").value;
   const shared = reach !== "local", hint = settingsData.key_hint;
-  const key = keyDraft === undefined ? !!hint : !!keyDraft;  // will a key be set after saving?
+  const key = keyDraft === undefined ? !!hint : !!keyDraft;
+  $("oneIpRow").hidden = reach !== "one";
   $("otherField").hidden = !(reach === "one" && $("address").value === "other");
   $("reachWindows").hidden = !(shared && settingsData.platform === "windows");
   $("reachCaution").hidden = !(shared && !key);
-  $("keyText").innerHTML = keyDraft ? "New key, not saved yet" : keyDraft === "" ? "Removed when you save"
-    : hint ? `Set: <code>${esc(hint)}</code>` : "No key";
-  $("keyNew").textContent = keyDraft ? "Generate another" : hint && keyDraft === undefined ? "Replace with a new key" : "Generate a key";
-  $("keyClear").textContent = keyDraft === undefined ? "Remove" : "Undo";
-  $("keyClear").hidden = keyDraft === undefined && !hint;
+  $("keyText").innerHTML = keyDraft ? "Unsaved key" : keyDraft === "" ? "Will remove" : hint ? `<code>${esc(hint)}</code>` : "Off";
+  $("keyNew").textContent = key ? "Replace" : "Generate";
+  $("keyClear").hidden = !key;
   $("keyFresh").hidden = !keyDraft;
-  $("keyValue").textContent = keyDraft || "";
-  // On Linux a server bound to one address does not answer on 127.0.0.1.
-  const own = settingsData.mode === "native" && reach === "one" && host ? host : LOCAL;
-  const other = reach === "all" ? settingsData.primary : reach === "one" ? host : "";
-  const url = (address) => `<code>http://${esc(address)}:${esc(port)}/v1</code>`;
-  $("connectList").innerHTML = `<dt>On this computer</dt><dd>${url(own)}</dd>`
-    + (other ? `<dt>On other devices</dt><dd>${url(other)}</dd>` : "")
-    + `<dt>API key</dt><dd>${keyDraft ? `<code>${esc(keyDraft)}</code>` : key ? `The key you copied when it was generated (<code>${esc(hint)}</code>)`
-      : "None. A client that insists on one takes <code>local</code>."}</dd>`
-    + `<dt>Model</dt><dd><code>${esc(settingsData.model)}</code></dd>`
-    + ($("mainFirst").checked && Number($("slots").value) > 1 ? `<dt>Subagents</dt><dd><code>${esc(settingsData.subagent_model)}</code></dd>` : "");
-  $("sumApi").textContent = (reach === "local" ? "This computer only" : reach === "all" ? "All networks" : host || "One address")
-    + (key ? ", with key" : shared ? ", no key" : "");
-  const several = Number($("slots").value) > 1;
-  $("mainFirst").disabled = !several;
+  if (keyDraft) $("keyValue").textContent = keyDraft;
+  const shownHost = host === ANY ? (settingsData.primary || "&lt;this-machine-ip&gt;") : host;
+  const slotsNum = Number($("slots").value) || 1;
+  const wtOpt = (settingsData.weights_options || []).find((o) => o.id === $("weights").value);
+  const q4 = Boolean(wtOpt?.quant);
+  const slotsNote = $("slotsNote");
+  slotsNote.dataset.original ??= slotsNote.textContent;
+  const tuning = wtOpt?.modes?.[$("qwen4Profile").value];
+  const basalt = wtOpt?.id === "qwen4-basalt";
+  const coding = q4 && !basalt && $("qwen4Profile").value !== "throughput";
+  for (const [id, label, detail] of [
+    ["presetFast", basalt ? "Speculative decode" : "Throughput", basalt ? "MTP · 1 slot" : "Shorter context · MTP"],
+    ["presetQuality", basalt ? "Standard decode" : "Long context", "1,048,576 tokens · 1 slot"]
+  ]) {
+    const button = $(id);
+    for (const [tag, value] of [["b", label], ["span", detail]]) {
+      const field = button.querySelector(tag);
+      field.dataset.original ??= field.textContent;
+      field.textContent = q4 ? value : field.dataset.original;
+    }
+  }
+  $("multiSummary").textContent = q4 ? "4 agent slots · shared coding context" : "2 slots · Main first · Subagent model";
+  $("slots").max = tuning?.slots || settingsData.limits.slots[1];
+  $("qwen4Profile").closest(".s-field").hidden = !q4 || basalt;
+  $("basaltMemory").closest(".s-field").hidden = !basalt;
+  $("slots").closest(".s-field").hidden = tuning?.slots === 1;
+  $("spec").closest(".s-field").hidden = coding;
+  slotsNote.textContent = basalt ? "Up to 1,048,576 tokens per agent in the elastic KV pool" : tuning
+    ? (tuning.shared
+      ? nf0.format(tuning.context) + " shared tokens · each agent can use the available pool"
+      : (coding ? "One coding request" : "Up to two concurrent requests") + " · "
+        + nf0.format(Math.floor(tuning.context / Math.min(tuning.slots, Math.max(1, slotsNum)))) + " tokens per slot")
+      + (tuning.shared || $("qwen4Profile").value === "coding-ram" ? " · Embeddings and CPU experts stay in system RAM" : "")
+    : slotsNote.dataset.original;
+  for (const id of ["kvCache", "precisionBoost", "mainFirst", "fitContext", "extraEnv", "extraArgs", "subagentContext"]) {
+    const field = $(id).closest(".s-field, .s-row, .adv-toggle");
+    if (field) field.hidden = q4;
+  }
+  const specSelect = $("spec");
+  const enabledSpec = specSelect.value === "none" ? "dspine" : specSelect.value;
+  for (const option of specSelect.options) {
+    option.dataset.original ??= option.textContent;
+    option.hidden = q4 && option.value !== "none" && option.value !== enabledSpec;
+    option.textContent = q4 && option.value !== "none" ? "Qwen4 MTP" : option.dataset.original;
+  }
+  $("slots").title = q4 ? "Concurrent requests use the same Qwen4 model ID." : "";
+  const several = slotsNum >= 2;
+  const subOn = !q4 && several && $("mainFirst").checked;
+  $("subagentContextRow").style.opacity = subOn ? "1" : ".5";
+  $("subagentContext").disabled = !subOn;
   const model = store.state && store.state.model;
-  const now = model && model.subagent_context && $("mainFirst").checked && several;
-  $("mainFirstNow").hidden = !now;
-  $("mainFirstNow").textContent = now ? `Now: ${nf0.format(model.context)} tokens for the main session, ${nf0.format(model.subagent_context)} for subagents.`
-    + (model.subagent_fits ? "" : " While the main session uses most of its context, subagents wait.") : "";
-  $("sumModel").textContent = `${$("kvCache").value === "fp8" ? "FP8" : "NVFP4"} KV, ${$("draftTokens").value} draft tokens` + (several ? `, ${$("slots").value} slots` : "")
-    + (several && $("mainFirst").checked ? ", main session first" : "")
-    + ($("vision").checked ? ", vision" : "") + ($("opencodeAdapter").checked ? ", OpenCode adapter" : "") + ($("ramCache").value > 0 ? `, ${$("ramCache").value} GiB RAM` : "")
-    + ($("autostart").checked ? ", starts with the app" : "");
-  $("sumApp").textContent = radio("closeAction") === "keep" ? "Closing keeps the model" : "Closing stops the model";
-  const on = chosenAgents(), all = settingsData.agents;
-  $("sumAgents").textContent = !on.length ? "None" : on.length === all.length ? "All " + all.length
-    : all.filter((agent) => on.includes(agent.id)).map((agent) => agent.label.replace(/ \(.*\)$/, "")).join(", ");
-  $("sumLab").textContent = $("extraArgs").value.trim() || $("extraEnv").value.trim() ? "In use" : "Nothing set";
+  const activeSub = model && model.subagent_context > 0;
+  $("mainFirstNow").hidden = !($("mainFirst").checked && !several) && !activeSub;
+  $("mainFirstNow").textContent = $("mainFirst").checked && !several
+    ? "Inactive with 1 slot — set Concurrent slots to 2 or more."
+    : activeSub ? `Active: ${shortK(model.context)} main · ${shortK(model.subagent_context)} subagent`
+      + (model.subagent_fits === false ? " (subagents pause when main is full)" : "") : "";
+
+  const clientParts = [
+    `<span>URL <code>http://${esc(shownHost)}:${esc(port)}/v1</code></span>`,
+    `<span>Model <code>${esc(wtOpt?.model_id || settingsData.model)}</code></span>`,
+    subOn && settingsData.subagent_model ? `<span>Subagent <code>${esc(settingsData.subagent_model)}</code></span>` : "",
+  ].filter(Boolean);
+  $("connectList").innerHTML = clientParts.join("");
+
+  // Quick setup active profile highlight
+  const prec = readA4x2($("extraEnv").value);
+  $("precisionBoost").value = prec;
+  for (const btn of sheet.querySelectorAll("[data-profile]")) {
+    const p = PROFILES[btn.dataset.profile];
+    const slotsMatch = btn.dataset.profile === "multi" ? slotsNum >= 2 : slotsNum === p.slots;
+    const match = $("weights").value === p.weights && $("spec").value === p.spec
+      && $("kvCache").value === p.kv_cache && $("mainFirst").checked === p.main_first
+      && slotsMatch && prec === p.precision;
+    const profile = btn.dataset.profile;
+    const q4Match = profile === "multi" ? tuning?.shared && several :
+      basalt ? !several && (profile === "fast") === ($("spec").value !== "none") :
+      $("qwen4Profile").value === (profile === "fast" ? "throughput" : "coding") && !several;
+    btn.setAttribute("aria-pressed", String(q4 ? q4Match : match));
+  }
+
+  // Live 1-line summary in Advanced drawer header
+  const wtLabel = wtOpt ? (wtOpt.short || wtOpt.label) : $("weights").value;
+  const specLabel = { dspine: "DSpine", dflash2: "DFlash2", none: "No spec" }[$("spec").value] || $("spec").value;
+  const kvLabel = $("kvCache").value === "fp8" ? "FP8 KV" : "NVFP4 KV";
+  const sumParts = [
+    wtLabel, coding ? "Coding" : q4 && $("spec").value !== "none" ? "MTP" : specLabel, tuning ? tuning.kv + " KV" : kvLabel,
+    !q4 && prec ? `A4X2 ${prec}` : null,
+    $("vision").checked ? "Vision" : null,
+    `Port ${port}`,
+    !q4 && $("extraArgs").value.trim() ? "CLI flags" : null,
+  ].filter(Boolean);
+  $("advancedSummary").textContent = sumParts.join(" · ");
 }
 function chosenAgents() {
   return [...sheet.querySelectorAll("[data-agent]")].filter((box) => box.checked).map((box) => box.dataset.agent);
@@ -1284,12 +2258,13 @@ function settingsError(key, message) {
   }
   settingsFoot(hit || !message ? "" : message, "bad");
   if (!hit) return;
-  showPane(hit.closest("[data-pane]").dataset.pane);  // the mistake may be in an area that is not open
+  const adv = hit.closest("details.adv");
+  if (adv) adv.open = true;
+  hit.scrollIntoView({ behavior: "smooth", block: "center" });
   const shown = (selector) => [...hit.querySelectorAll(selector)].find((el) => el.offsetParent !== null);
   const field = shown("input[type=text], input[type=number]") || shown("select");
   if (field) field.focus();
 }
-// Before saving: Cancel and Save. After a save that waits for a restart: Close, and the restart if it helps.
 function settingsButtons(saved, restart) {
   $("settingsSave").hidden = saved;
   $("settingsRestart").hidden = !restart;
@@ -1302,7 +2277,7 @@ function settingsFoot(message, tone) {
 function fillSettings(data) {
   settingsData = data;
   const v = data.values;
-  $("settingsFile").textContent = data.file ? `Stored in ${data.file.replace(/([\\/])/g, "$1\u200b")}` : "Mock mode: changes last until the app closes.";
+  $("settingsFile").textContent = data.file ? data.file : "Mock mode (temporary)";
   const reach = v.api_host === LOCAL ? "local" : v.api_host === ANY ? "all" : "one";
   setRadio("reach", reach);
   const select = $("address");
@@ -1315,50 +2290,75 @@ function fillSettings(data) {
   $("apiPort").value = v.api_port;
   keyDraft = undefined;
   $("stationPort").value = v.station_port;
-  $("draftTokens").value = v.draft_tokens;
-  [$("draftTokens").min, $("draftTokens").max] = data.limits.draft_tokens;
+  const wtSel = $("weights");
+  if (data.weights_options && data.weights_options.length) {
+    wtSel.innerHTML = "";
+    for (const opt of data.weights_options) {
+      const size = opt.bytes ? ` (${nf1.format(opt.bytes / 1e9)} GB)` : "";
+      wtSel.add(new Option(`${opt.label}${size}`, opt.id));
+    }
+  }
+  wtSel.value = v.weights;
+  $("qwen4Profile").value = v.qwen4_profile;
+  $("basaltMemory").value = v.basalt_memory || "auto";
+  $("spec").value = v.spec;
   $("slots").value = v.slots;
+  $("mainFirst").checked = !!v.main_first;
+  const subSel = $("subagentContext"), subVal = String(v.subagent_context || 0);
+  if (![...subSel.options].some((o) => o.value === subVal)) {
+    subSel.add(new Option(`${nf0.format(Number(subVal))} tokens`, subVal));
+  }
+  subSel.value = subVal;
   $("kvCache").value = v.kv_cache;
-  $("ramCache").value = v.ram_cache_gib;
-  [$("ramCache").min, $("ramCache").max] = data.limits.ram_cache_gib;
   [$("slots").min, $("slots").max] = data.limits.slots;
   for (const id of ["apiPort", "stationPort"]) [$(id).min, $(id).max] = data.limits.port;
   $("fitContext").checked = v.fit_context;
-  $("mainFirst").checked = v.main_first;
   $("vision").checked = v.vision;
-  $("opencodeAdapter").checked = v.opencode_adapter;
   $("autostart").checked = v.autostart;
+  $("checkUpdates").checked = v.check_updates !== false;
+  if (store.state) renderUpdate(store.state);
   $("agentRows").innerHTML = data.agents.map((agent) => {
     const state = (data.clients || {})[agent.id];
-    const line = state && state.selected && AGENT_STATE[state.status]
-      ? `<small class="state" data-s="${esc(state.status)}">${esc(AGENT_STATE[state.status])}${state.status === "error" ? `: ${esc(state.detail)}` : ""}</small>` : "";
-    return `<div class="row"><div><label for="agent-${agent.id}">${esc(agent.label)}</label><small>${esc(AGENT_WHAT[agent.id] || "")}</small>${line}</div>
-      <input class="switch" id="agent-${agent.id}" data-agent="${agent.id}" type="checkbox" role="switch"${v.agents.includes(agent.id) ? " checked" : ""}></div>`;
+    const stText = state && state.selected && AGENT_STATE[state.status]
+      ? `${AGENT_STATE[state.status]}${state.status === "error" ? `: ${state.detail}` : ""}`
+      : "Auto-register";
+    const stAttr = state && state.selected ? ` data-s="${esc(state.status)}"` : "";
+    return `<label class="agent-tile" for="agent-${agent.id}">
+      <span><b>${esc(agent.label.replace(/ \(.*\)$/, ""))}</b><small${stAttr}>${esc(stText)}</small></span>
+      <input class="switch" id="agent-${agent.id}" data-agent="${agent.id}" type="checkbox" role="switch"${v.agents.includes(agent.id) ? " checked" : ""}>
+    </label>`;
   }).join("");
   setRadio("closeAction", v.close_action);
   $("extraArgs").value = v.extra_args;
   $("extraEnv").value = v.extra_env;
+  $("precisionBoost").value = readA4x2(v.extra_env);
+  $("advancedSection").open = false;
   settingsError("", "");
   settingsButtons(false, false);
-  settingsFoot(data.pending.length ? "Earlier changes are waiting for the next start of the model."
-    : data.running ? "The model is running. Changes to the API and the model apply when it starts again." : "");
-  showPane("api");
+  settingsFoot(data.pending.length ? "Pending changes apply on next model start."
+    : data.running ? "API and engine changes apply when restarted." : "");
   updateSettings();
 }
-async function openSettings() {
+async function openSettings(focusSection = "") {
   try { fillSettings(await api("/api/settings")); } catch (error) {
     actionError(`The settings could not be loaded: ${error.message}`); return;
   }
   actionError("");
   sheet.showModal();
+  if (focusSection === "agents") {
+    $("settingsAgentsSec").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
 }
 async function saveSettings() {
   const whole = (id) => /^\d+$/.test($(id).value.trim()) ? Number($(id).value) : null;
-  const numbers = { api_port: whole("apiPort"), station_port: whole("stationPort"), draft_tokens: whole("draftTokens"), slots: whole("slots"), ram_cache_gib: whole("ramCache") };
+  const numbers = { api_port: whole("apiPort"), station_port: whole("stationPort"), slots: whole("slots") };
   for (const [key, value] of Object.entries(numbers)) if (value === null) { settingsError(key, "Enter a whole number."); return; }
-  const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }), fit_context: $("fitContext").checked, kv_cache: $("kvCache").value, vision: $("vision").checked,
-    opencode_adapter: $("opencodeAdapter").checked, main_first: $("mainFirst").checked,
-    autostart: $("autostart").checked, agents: chosenAgents(), close_action: radio("closeAction"),
+  const values = { ...numbers, api_host: chosenHost(), ...(keyDraft === undefined ? {} : { api_key: keyDraft }),
+    weights: $("weights").value, qwen4_profile: $("qwen4Profile").value, basalt_memory: $("basaltMemory").value, spec: $("spec").value, kv_cache: $("kvCache").value,
+    main_first: $("mainFirst").checked, subagent_context: Number($("subagentContext").value) || 0,
+    fit_context: $("fitContext").checked, vision: $("vision").checked,
+    autostart: $("autostart").checked, check_updates: $("checkUpdates").checked,
+    agents: chosenAgents(), close_action: radio("closeAction"),
     extra_args: $("extraArgs").value, extra_env: $("extraEnv").value };
   let result;
   try { result = await api("/api/settings", { values }); } catch (error) { settingsError("", `The settings could not be saved: ${error.message}`); return; }
@@ -1366,16 +2366,16 @@ async function saveSettings() {
   settingsError("", "");
   poll();
   if (!result.pending.length && !result.after_restart.length) { sheet.close(); return; }
-  // Something waits for a restart: say so, and offer the restart of the model right here.
   settingsButtons(true, result.pending.length > 0);
-  settingsFoot(result.pending.length ? "Saved. The running model keeps its settings until it starts again."
-    : "Saved. The dashboard uses its new port the next time Qwen Station starts.", "good");
+  settingsFoot(result.pending.length ? "Saved. Restart the model to apply."
+    : "Saved. Dashboard port applies on next launch.", "good");
 }
 async function copyText(button, source) {
+  const orig = button.textContent;
   try {
     await navigator.clipboard.writeText(source.textContent);
     button.textContent = "Copied";
-    setTimeout(() => { button.textContent = "Copy"; }, 1400);
+    setTimeout(() => { button.textContent = orig; }, 1400);
   } catch {
     const range = document.createRange();
     range.selectNodeContents(source);
@@ -1387,7 +2387,8 @@ async function copyText(button, source) {
     else actionError(message);
   }
 }
-$("openSettings").addEventListener("click", openSettings);
+$("openSettings").addEventListener("click", () => openSettings());
+$("manageAgents").addEventListener("click", () => openSettings("agents"));
 $("settingsCancel").addEventListener("click", () => sheet.close());
 $("settingsSave").addEventListener("click", saveSettings);
 $("settingsRestart").addEventListener("click", () => {
@@ -1396,34 +2397,36 @@ $("settingsRestart").addEventListener("click", () => {
   sheet.close();
   act("/api/restart");
 });
-const edited = () => {
+const edited = (event) => {
   if (!settingsData) return;
-  if ($("settingsSave").hidden) { settingsButtons(false, false); settingsFoot(""); }  // edited again after a save
+  if (event && event.target) {
+    if (event.target.id === "qwen4Profile") {
+      const current = settingsData.weights_options.find((o) => o.id === $("weights").value);
+      const profile = $("qwen4Profile").value;
+      const limit = current.modes[profile].slots;
+      if (limit > 1) $("slots").value = String(profile === "coding-agents" ? limit : Math.min(limit, Number($("slots").value) || 1));
+    } else if (event.target.id === "precisionBoost") {
+      $("extraEnv").value = writeA4x2($("extraEnv").value, $("precisionBoost").value);
+    } else if (event.target.id === "mainFirst" && $("mainFirst").checked && Number($("slots").value) < 2) {
+      $("slots").value = "2";
+    }
+  }
+  if ($("settingsSave").hidden) { settingsButtons(false, false); settingsFoot(""); }
   updateSettings();
 };
 sheet.addEventListener("input", edited);
-$("address").addEventListener("pointerdown", () => { setRadio("reach", "one"); edited(); });  // choosing an address means this option
+sheet.addEventListener("change", edited);
+for (const btn of sheet.querySelectorAll("[data-profile]")) {
+  btn.addEventListener("click", () => applyProfile(btn.dataset.profile));
+}
 $("keyNew").addEventListener("click", () => { keyDraft = newKey(); edited(); });
-$("keyClear").addEventListener("click", () => { keyDraft = keyDraft === undefined ? "" : undefined; edited(); });  // Remove, or Undo
+$("keyClear").addEventListener("click", () => { keyDraft = keyDraft === undefined ? "" : undefined; edited(); });
 $("keyCopy").addEventListener("click", () => copyText($("keyCopy"), $("keyValue")));
-sheet.addEventListener("close", () => { keyDraft = undefined; $("keyValue").textContent = ""; });  // shown once: gone with the window
-sheet.querySelector(".sheet-nav").addEventListener("click", (event) => {
-  const tab = event.target.closest("[data-tab]");
-  if (tab) showPane(tab.dataset.tab);
-});
-sheet.querySelector(".sheet-nav").addEventListener("keydown", (event) => {
-  const tabs = [...sheet.querySelectorAll("[data-tab]")], at = tabs.indexOf(document.activeElement);
-  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
-  if (at < 0 || !step) return;
-  event.preventDefault();
-  const next = tabs[(at + step + tabs.length) % tabs.length];
-  showPane(next.dataset.tab);
-  next.focus();
-});
+sheet.addEventListener("close", () => { keyDraft = undefined; $("keyValue").textContent = ""; });
 sheet.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target.matches("input[type=text], input[type=number]") && !$("settingsSave").hidden) { event.preventDefault(); saveSettings(); }
 });
-sheet.addEventListener("click", (event) => { if (event.target === sheet) sheet.close(); });  // a click on the backdrop
+sheet.addEventListener("click", (event) => { if (event.target === sheet) sheet.close(); });
 $("logFilter").addEventListener("change", applyLogFilter);
 window.addEventListener("resize", () => { if (store.state) render(); });
 window.addEventListener("beforeunload", (event) => {

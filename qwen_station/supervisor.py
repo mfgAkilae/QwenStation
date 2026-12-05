@@ -1,4 +1,4 @@
-"""Starts, watches and stops the vLLM server that runs inside WSL."""
+"""Starts, watches and stops the native q27 server (Windows & Linux)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import math
 import os
 import platform
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -17,146 +19,110 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from . import clients, gpu
-from .relay import Relay
-from .config import (ANY_HOST, DEFAULT_DRAFT_TOKENS, DRAFTER_DIR, KEY_FILE, LOCAL_HOST, MODEL_ID, PRESETS, TARGET_DIR,
-                     VISION_IMAGES, WRAPPER_SCRIPT, Config,
-                     app_dir, data_dir,
+from . import basalt, clients, gpu, installer, q27_engine, qwen4
+from .config import (ANY_HOST, KEY_FILE, LOCAL_HOST, MODEL_ID, PRESETS, SUBAGENT_MODEL_ID, Config, app_dir, data_dir,
                      resource_path)
+from .q27_engine import Q27_VERSION, SPEC_PROFILES, WEIGHT_PROFILES
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-READY_MARKER = "Application startup complete."
+IS_WINDOWS = os.name == "nt"
+READY_MARKERS = ("[api] engine ready:", "Application startup complete.")
 LAN_SCRIPT = "setup-qwen-lan.ps1"
-LAN_STATE = "setup-qwen-lan.state.json"  # written by the script next to itself, in logs/
-# Shortfall the start tolerates. Measured 2026-11-16: 26.7 GiB free worked (Windows evicted other
-# programs' GPU memory), but the start took 9 minutes instead of 4.
-VRAM_TOLERANCE_MIB = 3072  # only used when fit_context is off
-# KV pool sizing for this model (FP8 KV, group size 8). A running request needs a fixed part (its Mamba states
-# and the snapshots for the draft tokens) plus its tokens. Measured 2026-11-17 with single cold requests in a
-# pool of 6.617 GiB: 128,900 tokens filled 84 percent of it, 143,900 tokens 92, 150,908 tokens 94 and 156,884
-# tokens 97, which is 1.59 GiB fixed and 32,500 tokens per GiB. The values before (1.546 and 32,730, taken from
-# the size vLLM reports) left the pool 2 percent too small for a request of the whole context: at 99.5 percent
-# of the context the request ran out of blocks, lost the ones it had, and started over, without end.
-KV_FIXED_GIB = 1.62
-KV_TOKENS_PER_GIB = 32400
-# NVFP4 KV (the default since 2.0): keys and values in 4 bit with a scale per 16 values, 0.5625 of the FP8 size
-# for the attention layers; the Mamba states stay as they are. Measured 2026-11-17 from vLLM's own capacity at
-# three contexts in a pool of 5.78 GiB (201,850 tokens at 131,072, 234,105 at 196,608, 245,304 at 229,376):
-# 1.55 GiB fixed and 59,500 tokens per GiB. vLLM's figures were 0.7 percent too optimistic for FP8 (see
-# above); 58,000 keeps more than that in hand. Checked with a prompt of 99.5 percent of 262,144 tokens.
-KV_CALIBRATION = {"fp8": (KV_FIXED_GIB, KV_TOKENS_PER_GIB), "nvfp4": (1.62, 58000)}
-# On top of that: the cache is handed out in blocks of 1,648 tokens, and a request that needs one more block
-# than there is does not fail, it starts over. With 1 percent a prompt of 99.7 percent of the context filled
-# the pool to 99 percent; 2 percent leave room for a few blocks more.
-KV_MARGIN = 1.02
-# Every draft token beyond the default 7 adds a state snapshot per Mamba layer to the fixed part. Measured
-# 2026-11-17 at 163,840 tokens: 6.52 GiB with 7 draft tokens, 6.83 with 9, 7.15 with 11, 7.84 with 15,
-# which is 0.158 to 0.165 GiB per token. A little more is reserved here.
-KV_PER_DRAFT_TOKEN_GIB = 0.17
-# Free VRAM the server needs beside its KV pool. Measured 2026-11-17: weights and runtime take 20.3 GiB at the
-# start and grow to 21.3 GiB with long sessions, and Windows starts paging GPU memory about 0.65 GiB before
-# the card is full (nvidia-smi then stays at 31.9 of 32.6 GiB). With less than this reserve the model still
-# starts and short prompts are fast, but a session of 163K tokens decoded at 83 instead of 380 tok/s.
-FIT_RESERVE_GIB = 22.0
-# Linux has no such paging: the card can be used to its end, and a server that needs more fails at once.
-# Not measured on a Linux machine; the 0.15 GiB kept of the 0.65 are for that.
-LINUX_RESERVE_RELIEF_GIB = 0.5
-# Linux: vLLM finds about this much less free than the preflight did, as its own processes start first (reported
-# on NixOS 2026-11-17: 26.4 GiB measured, 25.85 GiB at vLLM's check). The share it is asked for leaves it out.
-NATIVE_START_MARGIN_MIB = 1024
-# What vision adds to that. Measured 2026-11-17: the image encoder's weights take 0.86 GiB (vLLM reports
-# 18.88 instead of 18.02 GiB for the model), and reading the largest image (16.7 million pixels, 16,384 tokens)
-# needs another 0.75 GiB for a moment, a 4K screenshot 0.54 GiB. Without this reserve the card ran full with a
-# large image, Windows paged, and text got 20 to 55 percent slower.
-VISION_RESERVE_GIB = 1.7
-# What the OpenCode adapter adds. Measured 2026-11-20 on vLLM 0.32.0 with the same context and KV pool: the weights
-# take 18.54 instead of 18.02 GiB (the adapter in BF16 plus vLLM's LoRA buffers), the CUDA graphs 0.35 instead of
-# 0.38 GiB. A little more is reserved here.
-ADAPTER_RESERVE_GIB = 0.6
-MIN_FIT_CONTEXT = 65536
-# Main session first: subagents get at least this much context. Where less fits beside a main session of the
-# full context, they still get it and wait while the main session needs the room.
+LAN_STATE = "setup-qwen-lan.state.json"
+VRAM_TOLERANCE_MIB = 2048  # only used when fit_context is off
+
+# Measured on RTX 5090 (q27 v0.8.1):
+# - Standard NVFP4 weights (15.05 GiB) + sequence state (0.69 GiB) + activations (1.38 GiB) + CUDA margin ~= 17.5 GiB
+# - gdnfp4 weights (16.2 GiB) + state + activations + margin ~= 18.8 GiB
+# - AEON Mixed FP8+NVFP4 weights (18.87 GiB) + state + activations + margin ~= 21.4 GiB
+# - Vision tower streams from pinned host RAM (VISION=host), costing 0.0 GiB VRAM.
+# - KV cache capacity: ~58,000 tokens/GiB in NVFP4, ~33,000 tokens/GiB in FP8.
+FIT_RESERVE_GIB = {key: float(info.get("reserve_gib", 17.5)) for key, info in WEIGHT_PROFILES.items()}
+KV_CALIBRATION = {"nvfp4": (0.8, 58000), "fp8": (0.8, 33000)}
+KV_MARGIN = 1.04
+MIN_FIT_CONTEXT = 32768
+# Main session first: subagents get at least this much context by default (auto mode). Where less fits beside a main
+# session of the full context, they still get it and pause while the main session needs the room.
 MIN_SUBAGENT_CONTEXT = 65536
-# Coarse steps on purpose: every distinct context is a new server configuration, and each of those runs
-# once without the verified kernel tuning (see RETUNE_WARNING). Six sizes instead of fifty.
+PARK_GIB = 0.2  # measured q27 sequence state slot: 189.9 MiB (~11K NVFP4 / ~6.6K FP8 tokens)
+KV_RESERVE_TOKENS = 4096
+WDDM_MARGIN_GIB = 0.6
+AUTO_BUDGET_CAP_GIB = 30.3
 FIT_STEP = 32768
 
 
-def kv_fixed_gib(draft_tokens: int = DEFAULT_DRAFT_TOKENS, kv_cache: str = "fp8") -> float:
-    """The part of the KV pool that does not depend on the context (Mamba states, draft snapshots)."""
-    return KV_CALIBRATION[kv_cache][0] + KV_PER_DRAFT_TOKEN_GIB * max(0, draft_tokens - DEFAULT_DRAFT_TOKENS)
+def kv_pool_bytes(context: int, kv_cache: str = "nvfp4") -> int:
+    fixed, per_gib = KV_CALIBRATION[kv_cache]
+    return int((fixed + context / per_gib) * KV_MARGIN * 2 ** 30)
 
 
-def kv_pool_bytes(context: int, draft_tokens: int = DEFAULT_DRAFT_TOKENS, kv_cache: str = "fp8") -> int:
+def estimated_kv_pool_bytes(free_mib: float, total_mib: float, reserve_gib: float) -> int:
+    """Estimated VRAM bytes q27 allocates to its shared KV pool (matches q27 launch.py auto_budget)."""
+    free_gib = free_mib / 1024
+    used_gib = max(0.0, (total_mib - free_mib) / 1024)
+    budget_gib = max(0.0, min(free_gib - WDDM_MARGIN_GIB, AUTO_BUDGET_CAP_GIB - used_gib))
+    return max(0, int((budget_gib - reserve_gib) * 2 ** 30))
+
+
+def subagent_context(
+    kv_bytes: int,
+    context: int,
+    kv_cache: str = "nvfp4",
+    custom: int = 0,
+) -> tuple[int, bool]:
+    """Main session first: the context of the subagent model, and whether it fits beside a full main session."""
     per_gib = KV_CALIBRATION[kv_cache][1]
-    return int((kv_fixed_gib(draft_tokens, kv_cache) + context / per_gib) * KV_MARGIN * 2 ** 30)
+    pool_tokens = (kv_bytes / 2 ** 30) * per_gib
+    left = pool_tokens - context - PARK_GIB * per_gib - KV_RESERVE_TOKENS
+    available = max(0, int(left)) // 1024 * 1024
+    if custom > 0:
+        chosen = min(context, custom)
+        return chosen, available >= chosen
+    return min(context, max(MIN_SUBAGENT_CONTEXT, available)), available >= MIN_SUBAGENT_CONTEXT
 
 
-def fit_context(free_mib: float, max_context: int, reserve_gib: float = FIT_RESERVE_GIB,
-                draft_tokens: int = DEFAULT_DRAFT_TOKENS, kv_cache: str = "fp8",
-                fill: bool = False) -> tuple[int, int] | None:
-    """Largest context (and its KV pool in bytes) that fits into the free VRAM, or None if too little is free.
-
-    With fill, the pool takes all the VRAM the reserve leaves, not just what one request of the context needs:
-    with several slots the requests share the pool, and two large sessions can then run at the same time."""
+def fit_context(
+    free_mib: float,
+    max_context: int,
+    reserve_gib: float = FIT_RESERVE_GIB["gittensor"],
+    kv_cache: str = "nvfp4",
+) -> tuple[int, int] | None:
+    """Largest context (and estimated KV pool bytes) that fits in free VRAM, or None if too little is free."""
     room = free_mib / 1024 - reserve_gib
-    tokens = (room / KV_MARGIN - kv_fixed_gib(draft_tokens, kv_cache)) * KV_CALIBRATION[kv_cache][1]
+    fixed, per_gib = KV_CALIBRATION[kv_cache]
+    tokens = (room / KV_MARGIN - fixed) * per_gib
     context = min(max_context, int(tokens) // FIT_STEP * FIT_STEP)
     if context < MIN_FIT_CONTEXT:
         return None
-    pool = kv_pool_bytes(context, draft_tokens, kv_cache)
-    return context, max(pool, int(room * 2 ** 30)) if fill else pool
-def subagent_context(kv_bytes: int, context: int, draft_tokens: int = DEFAULT_DRAFT_TOKENS,
-                     kv_cache: str = "fp8") -> tuple[int, bool]:
-    """Main session first: the context of the subagent model, and whether it fits into the pool beside a main
-    session of the full context. Each running request has its own fixed part (calibration above)."""
-    per_gib = KV_CALIBRATION[kv_cache][1]
-    left = (kv_bytes / 2 ** 30 / KV_MARGIN - 2 * kv_fixed_gib(draft_tokens, kv_cache) - context / per_gib) * per_gib
-    tokens = max(0, int(left)) // 1024 * 1024
-    return min(context, max(MIN_SUBAGENT_CONTEXT, tokens)), tokens >= MIN_SUBAGENT_CONTEXT
+    return context, kv_pool_bytes(context, kv_cache)
 
 
-# Measured 2026-11-16 on vLLM 0.29.0: 128 against 254 tok/s at 33K context, 51 against 178 tok/s at 129K.
-XQA_WARNING = ("The server uses the XQA decode kernel. With spec decode, the speed drops sharply at long context "
-               "(measured up to 3.5 times slower). The current start script forces the native kernel.")
-# Measured 2026-11-16 on vLLM 0.32.0: 151 against 225 to 289 tok/s at 129K context.
-NATIVE_WARNING = ("The server does not use the XQA decode kernel. From vLLM 0.32 on, XQA is the faster kernel. "
-                  "Without it, the speed at long context is much lower.")
-RETUNE_WARNING = ("FlashInfer measured the kernels for this configuration again. The result varies and can cost "
-                  "up to 40% of the speed. The verified values are now stored: stop the model once and start it again.")
 # The dashboard polls these once a second; without the filter they bury the log.
-_POLL_NOISE = re.compile(r'"GET /(?:metrics|health|ping) HTTP')
-QUIET_POLL_ARGS = "EXTRA_ARGS=--disable-access-log-for-endpoints /metrics,/health"
-# The start script ends its command line with these extra arguments, and the last --limit-mm-per-prompt wins.
-# The dotted form needs no quotes, which would not survive the way through wsl.exe.
-VISION_ARGS = f"--limit-mm-per-prompt.image {VISION_IMAGES} --limit-mm-per-prompt.video 0"
+_POLL_NOISE = re.compile(r'"GET /(?:metrics|health|ping|ui/state) HTTP')
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
+_PREFIX = re.compile(r"^\[(?:api|q27|sched)\]\s*")
 
-# key, label, log marker that opens the phase, typical seconds (start log of 2026-09-19)
+# key, label, log marker that opens the phase, typical seconds
 PHASES = (
-    ("prepare", "Prepare and check patches", None, 6),
-    ("boot", "Start vLLM", re.compile(r"=== .* (?:Starte|Starting) /|version \d+\.\d+"), 10),
-    ("weights", "Load weights", re.compile(r"Loading model from scratch"), 108),
-    ("compile", "Compile and warm up", re.compile(r"Model loading took"), 92),
-    ("kv", "Allocate the KV cache, warm up kernels", re.compile(r"Initial free memory|GPU KV cache size"), 28),
-    ("api", "Start the API", re.compile(r"init engine .* took|Starting vLLM server"), 3),
+    ("prepare", "Prepare runtime", None, 1),
+    ("boot", "Start API server", re.compile(r"\[api\] serving |=== Starting the mock server|llama_server: initializing"), 2),
+    ("weights", "Load model & draft weights", re.compile(r"\[q27\] memory budget:|Loading model from scratch|load_model: loading model"), 12),
+    ("kv", "Allocate KV cache & CUDA graphs", re.compile(r"\[q27\] loaded .* of weights|\[q27\] kv pool:|GPU KV cache size|load_model: initializing, n_slots"), 5),
+    ("api", "Engine ready", re.compile(r"\[api\] engine ready:|Application startup complete\.|server_run_i: model loaded"), 1),
 )
 _FACTS = (
-    ("kv_tokens", re.compile(r"GPU KV cache size: ([\d,]+) tokens"), lambda text: int(text.replace(",", ""))),
-    ("model_gib", re.compile(r"Model loading took ([\d.]+) GiB"), float),
-    ("vllm_version", re.compile(r"\bversion (\d+\.\d+\.\d+)"), str),
-    ("max_model_len", re.compile(r"Using max model len (\d+)"), int),
-    ("free_gib", re.compile(r"Initial free memory ([\d.]+) GiB"), float),
-    ("decode_backend", re.compile(r"decode_backend=([a-z0-9_-]+), kv_cache_dtype"), str),
+    ("kv_tokens", re.compile(r"(?:kv pool: \d+ pages \(|GPU KV cache size: )([\d,]+) tokens"),
+     lambda text: int(text.replace(",", ""))),
+    ("model_gib", re.compile(r"(?:weights\s+device\s+|Model loading took )([\d.]+) GiB"), float),
+    ("max_model_len", re.compile(r"(?:max_tokens |Using max model len |n_ctx_slot = )(\d+)"), int),
+    ("free_gib", re.compile(r"(?:free at start |Initial free memory )([\d.]+) GiB"), float),
 )
 _HINTS = (
-    (re.compile(r"out of memory|less than desired GPU memory|No available memory for the cache blocks", re.I),
-     "Not enough free VRAM on the 5090. Close other GPU programs (for example ComfyUI or LM Studio) and start again."),
-    (re.compile(r"address already in use", re.I), "The API port is already in use."),
-    (re.compile(r"no distribution with the supplied name|WSL_E_DISTRO_NOT_FOUND", re.I),
-     "The WSL distribution was not found."),
-    (re.compile(r"Patch fehlgeschlagen|Patch failed"), "A vLLM patch could not be applied. See the log for details."),
+    (re.compile(r"out of memory|cudaMalloc|not enough (?:free )?VRAM|budget .* too small", re.I),
+     "Not enough free VRAM on the GPU. Close other GPU programs and start again."),
+    (re.compile(r"address already in use|WinError 10048", re.I), "The API port is already in use."),
+    (re.compile(r"no config\.json|FileNotFoundError", re.I),
+     "Model or drafter weights are missing. Run Setup or switch back to an installed weight profile."),
 )
 
 
@@ -202,7 +168,7 @@ class LogBuffer:
         if level is None:
             if re.search(r"\bERROR\b|Traceback|Error:|Exception", text):
                 level = "error"
-            elif "WARNING" in text:
+            elif "WARNING" in text or "[warn]" in text.lower():
                 level = "warn"
             elif text.startswith(("===", "---")):
                 level = "step"
@@ -225,225 +191,178 @@ class LogBuffer:
             return [line["text"] for line in self._lines if line["level"] == "error"][-count:]
 
 
-class WslLauncher:
-    """Legacy mode: runs the start script of a hand-built engine folder in an existing WSL distribution."""
+class Q27Launcher:
+    """Native q27 launcher on Windows and Linux (zero WSL, zero Docker)."""
+
+    host_label = "System"
+    gpu_index: int | None = None
+    card: dict | None = None
 
     def __init__(self, config: Config) -> None:
         self.config = config
 
+    def prefix_path(self) -> Path:
+        return Path(self.config.prefix or self.config.engine_location)
+
+    def models_root(self) -> Path:
+        return Path(self.config.model_base) if self.config.model_base else self.prefix_path() / "models"
+
+    def weights_path(self) -> Path:
+        return self.models_root() / WEIGHT_PROFILES[self.config.weights]["dir"]
+
+    def draft_path(self) -> Path | None:
+        entry = SPEC_PROFILES.get(self.config.spec)
+        if not entry or not entry["dir"]:
+            return None
+        return self.models_root() / entry["dir"]
+
+    def runtime_path(self) -> Path | None:
+        return q27_engine.find_q27_runtime(self.prefix_path(), bundled_root=installer.installed_app_root())
+
+    def runner_path(self) -> Path:
+        bundled = resource_path("engine") / "q27_runner.py"
+        installed = self.prefix_path() / "engine" / "q27_runner.py"
+        if bundled.is_file():
+            try:
+                data = bundled.read_bytes().replace(b"\r\n", b"\n")
+                if installed.parent.is_dir():
+                    if not installed.is_file() or installed.read_bytes() != data:
+                        installed.write_bytes(data)
+                    return installed
+            except OSError:
+                pass
+            return bundled
+        return installed
+
     def command(self, preset: dict) -> list[str]:
-        config = self.config
-        env = [
-            f"VLLM_HOST={self.server_host()}",
-            f"VLLM_PORT={config.api_port}",
-            f"CTX={preset['context']}",
-            f"KV_BYTES={preset['kv_bytes']}",
-            f"MAX_SEQS={config.slots}",
+        if self.config.weights == basalt.KEY:
+            return basalt.command(self.config, self.weights_path(), resource_path("engine") / "basalt_runner.py",
+                                  (self.card or {}).get("mem_free"))
+        if self.config.weights in qwen4.PROFILES:
+            return qwen4.command(self.config, self.weights_path(), preset["context"], (self.card or {}).get("mem_free"))
+        runtime = self.runtime_path() or (self.prefix_path() / "engine" / "q27")
+        python = q27_engine.q27_python_path(runtime, sys.executable)
+        args = [
+            str(python),
+            str(self.runner_path()),
+            "--runtime-dir", str(runtime),
         ]
-        if abs(config.gpu_memory_utilization - 0.92) > 1e-9:
-            env.append(f"GPU_UTIL={config.gpu_memory_utilization}")
-        # The wrapper word-splits EXTRA_ARGS onto the vllm command line.
-        env.append(" ".join(part for part in (QUIET_POLL_ARGS, VISION_ARGS if config.vision else "",
-                                              config.extra_args) if part))
-        if config.vllm_prefix:
-            env.append(f"VLLM_PREFIX={config.vllm_prefix}")
-        if config.model_base:
-            env.append(f"MODEL_BASE={config.model_base}")
-        if config.draft_tokens != DEFAULT_DRAFT_TOKENS:
-            env.append(f"SPEC_TOKENS={config.draft_tokens}")
-        if config.ram_cache_gib:
-            env.append(f"KV_OFFLOAD_GIB={config.ram_cache_gib}")
-        if preset.get("subagent_context"):
-            env.append(f"SUBAGENT_CTX={preset['subagent_context']}")  # main session first
-        if config.opencode_adapter:
-            env.append("OPENCODE_ADAPTER=1")
-        env.append(f"KV_DTYPE={config.kv_cache}")  # before extra_env, which may still override it
-        if config.vision:
-            # vLLM keys its cache of compiled graphs without the multimodal settings, but with images on the
-            # model is called with embeddings instead of token ids. A graph compiled in text-only mode then
-            # fails at the first run ('NoneType' object has no attribute 'size'). So: a cache of its own.
-            env.append(f"VLLM_CACHE_ROOT={self.vision_cache()}")
-        env.extend(f"{key}={value}" for key, value in preset.get("env", {}).items())  # e.g. another target
-        env.extend(config.extra_env.split())  # KEY=VALUE pairs for the start scripts, e.g. KV_DTYPE=nvfp4
-        return [*self.wsl(), "env", *env, *self.script()]
+        draft = self.draft_path()
+        if draft is not None:
+            args.extend(["--draft-dir", str(draft)])
+        args.extend([
+            "--host", self.config.bind_host,
+            "--port", str(self.config.api_port),
+            "--max-tokens", str(preset["context"]),
+            "--kv-dtype", self.config.kv_cache,
+            "--spec", self.config.spec,
+            "--weights", str(self.weights_path()),
+            "--max-seqs", str(self.config.slots),
+        ])
+        if self.config.extra_args:
+            args.extend(shlex.split(self.config.extra_args, posix=os.name != "nt"))
+        return args
 
-    def vision_cache(self) -> str:
-        return "/var/tmp/qwen-station-vllm-vision"  # the hand-built folder may sit on a slow Windows drive
-
-    def server_host(self) -> str:
-        # Inside WSL the server always listens on 127.0.0.1, which Windows forwards to its own 127.0.0.1.
-        # Other devices come in through the relay in this app (relay.py).
-        return LOCAL_HOST
-
-    def wsl(self) -> list[str]:
-        return ["wsl.exe", "-d", self.config.distro, "--exec"]
-
-    def script(self) -> list[str]:
-        return ["bash", f"{self.config.linux_root}/{WRAPPER_SCRIPT}", "dflash"]
-
-    def status_file(self) -> str:
-        return f"{self.config.linux_root}/logs/dflash-status.txt"
-
-    def stop_pattern(self) -> str:
-        # Same match the wrapper uses for its own cleanup: Qwen3.8-27B servers, wherever the weights live.
-        return r"vllm serve [^ ]*/Qwen3\.8-27B"
-
-    def stop_script(self) -> str:
-        pattern = self.stop_pattern()
-        # SIGTERM also ends the wrapper before it can update its status file, so the script does it.
-        status = self.status_file()
-        return (
-            f"pat='{pattern}'\n"
-            f"done_file='{status}'\n"
-            'finish() { [ -f "$done_file" ] && echo "exited station-stop" > "$done_file"; exit 0; }\n'
-            'for p in $(pgrep -f "$pat"); do\n'
-            "  pg=$(ps -o pgid= -p \"$p\" 2>/dev/null | tr -d ' ')\n"
-            '  [ -n "$pg" ] && kill -TERM -- -"$pg" 2>/dev/null\n'
-            "done\n"
-            'for i in $(seq 1 40); do pgrep -f "$pat" >/dev/null || finish; sleep 1; done\n'
-            'pgrep -f "$pat" | xargs -r kill -KILL 2>/dev/null\n'
-            "finish\n"
-        )
+    def environment(self, preset: dict | None = None) -> dict[str, str]:
+        env = dict(os.environ)
+        if self.config.weights in qwen4.PROFILES:
+            if self.gpu_index is not None:
+                env["CUDA_VISIBLE_DEVICES"] = str(self.gpu_index)
+            if self.config.weights == basalt.KEY:
+                lib = qwen4.executable(self.prefix_path()).parent.resolve()
+                path = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+                env[path] = os.pathsep.join(filter(None, (str(lib), env.get(path))))
+                env["QWEN_STATION_BASALT_API_KEY"] = self.config.api_key
+                return env
+            if self.config.api_key:
+                env["LLAMA_API_KEY"] = self.config.api_key
+            else:
+                env.pop("LLAMA_API_KEY", None)
+            if os.name != "nt":
+                lib = qwen4.executable(self.prefix_path()).parent
+                env["LD_LIBRARY_PATH"] = os.pathsep.join([str(lib), *filter(None, [env.get("LD_LIBRARY_PATH")])])
+            return env
+        env.pop("QWEN_STATION_API_KEY", None)
+        env["SERVED_MODEL_NAME"] = MODEL_ID
+        env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
+        sub_ctx = int(preset.get("subagent_context", 0)) if preset else 0
+        if sub_ctx > 0:
+            env["QWEN_STATION_MAIN_FIRST"] = "1"
+            env["QWEN_STATION_SUBAGENT_CONTEXT"] = str(sub_ctx)
+        else:
+            env["QWEN_STATION_MAIN_FIRST"] = "0"
+            env["QWEN_STATION_SUBAGENT_CONTEXT"] = "0"
+        env["VISION"] = "host" if self.config.vision else "off"
+        env["MAX_TOKENS_FIT"] = "1" if self.config.fit_context else "0"
+        # Two-term NVFP4 activations in decode/verify nearly halve KL to BF16 with 0 prefill cost and ~5% decode cost.
+        env["Q27_ACT_A4X2"] = "decode"
+        env["PYTHONUNBUFFERED"] = "1"
+        if self.config.api_key:
+            env["QWEN_STATION_API_KEY"] = self.config.api_key
+        if self.gpu_index is not None:
+            env["CUDA_VISIBLE_DEVICES"] = str(self.gpu_index)
+        runtime = self.runtime_path()
+        if runtime is not None and os.name != "nt":
+            lib_dir = runtime / "lib"
+            if lib_dir.is_dir():
+                prev = env.get("LD_LIBRARY_PATH", "")
+                env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else str(lib_dir)
+        for pair in self.config.extra_env.split():
+            if "=" in pair:
+                key, value = pair.split("=", 1)
+                env[key] = value
+        return env
 
     def stop(self, process: subprocess.Popen | None, log: LogBuffer) -> None:
-        try:
-            # The script travels on stdin, so no quoting can break on the way through wsl.exe.
-            subprocess.run([*self.wsl(), "bash", "-s"],
-                           input=self.stop_script().encode("utf-8"), capture_output=True,
-                           timeout=70, creationflags=NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            log.add(f"Stop script in WSL failed: {exc}", "error")
-        if process is not None:
+        if process is None or process.poll() is not None:
+            return
+        if os.name == "nt":
+            # Kill server.py and its spawned worker.py tree cleanly so VRAM is freed immediately.
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                           creationflags=NO_WINDOW)
+        else:
             try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGTERM)
+            except (OSError, AttributeError):
                 process.terminate()
-
-    def distro_check(self) -> tuple[bool, str]:
         try:
-            result = subprocess.run(["wsl.exe", "-l", "-q"], capture_output=True, timeout=20, creationflags=NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return False, f"wsl.exe does not respond: {exc}"
-        names = [name.strip() for name in result.stdout.decode("utf-16-le", errors="ignore").splitlines()]
-        if self.config.distro in names:
-            return True, self.config.distro
-        return False, f"'{self.config.distro}' is missing from 'wsl -l'"
-
-    def file_checks(self, preset: dict | None = None) -> list[dict]:
-        root = Path(self.config.root)
-        target = (preset or {}).get("env", {}).get("TARGET_NAME", TARGET_DIR)
-        missing = [name for name in (WRAPPER_SCRIPT, "test-qwen38-gittensor-dflash.sh") if not (root / name).is_file()]
-        if not self.config.model_base:
-            missing += [name for name in (target, DRAFTER_DIR) if not (root / name).is_dir()]
-        # Paths inside WSL (weights on the Linux filesystem, a non-default venv) can only be checked from there.
-        inside = [f"{self.config.model_base}/{name}" for name in (target, DRAFTER_DIR)] if self.config.model_base else []
-        if self.config.vllm_prefix:
-            inside.append(f"{self.config.vllm_prefix}/bin/vllm")
-        for path in inside:
-            try:
-                found = subprocess.run([*self.wsl(), "test", "-e", path],
-                                       capture_output=True, timeout=60, creationflags=NO_WINDOW).returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                found = False
-            if not found:
-                missing.append(f"{path} (in WSL)")
-        if inside and missing:
-            return [{"id": "files", "label": "Installation", "ok": False, "blocking": True,
-                     "detail": "Missing: " + ", ".join(missing)}]
-        return [{"id": "files", "label": "Installation", "ok": not missing, "blocking": True,
-                 "detail": str(root) if not missing else f"Missing in {root}: {', '.join(missing)}"}]
-
-
-class ManagedLauncher(WslLauncher):
-    """The release: serve.sh from the engine bundle, inside the distribution the app set up."""
-
-    host_label = "WSL distribution"
-
-    def wsl(self) -> list[str]:
-        return ["wsl.exe", "-d", self.config.distro, "-u", "root", "--exec"]
-
-    def vision_cache(self) -> str:
-        return f"{self.config.prefix}/cache/vllm-vision"
-
-    def models(self) -> str:
-        return self.config.model_base or f"{self.config.prefix}/models"
-
-    def stop_pattern(self) -> str:
-        # Only servers of this installation: on a shared Linux machine other vLLM servers are none of our business.
-        return "vllm serve " + self.models().replace(".", r"\.") + "/"
-
-    def script(self) -> list[str]:
-        return ["bash", f"{self.config.prefix}/engine/serve.sh"]
-
-    def status_file(self) -> str:
-        return f"{self.config.prefix}/logs/status.txt"
-
-    def file_checks(self, preset: dict | None = None) -> list[dict]:
-        target = (preset or {}).get("env", {}).get("TARGET_NAME", TARGET_DIR)
-        base = self.models()
-        needed = {
-            f"{self.config.prefix}/installed.json": "The engine is not set up",
-            f"{base}/{target}/config.json": f"The model {target} is not installed",
-        }
-        missing = []
-        for path, message in needed.items():
-            try:
-                found = subprocess.run([*self.wsl(), "test", "-e", path], capture_output=True, timeout=60,
-                                       creationflags=NO_WINDOW).returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                found = False
-            if not found:
-                missing.append(message)
-        return [{"id": "files", "label": "Installation", "ok": not missing, "blocking": True,
-                 "detail": "; ".join(missing) if missing else self.location()}]
-
-    def location(self) -> str:
-        return f"{self.config.distro}:{self.config.prefix}"
-
-
-class NativeLauncher(ManagedLauncher):
-    """Linux: the same serve.sh, started directly."""
-
-    host_label = "System"
-    gpu_index: int | None = None  # set by the preflight: the card that matched, in PCI bus order
-    card: dict | None = None  # set by the preflight: that card's row, free and total VRAM in MiB
-
-    def server_host(self) -> str:
-        return self.config.bind_host  # no forwarding in between: the server binds the address itself
-
-    def wsl(self) -> list[str]:
-        return []
-
-    def location(self) -> str:
-        return self.config.prefix
-
-    def command(self, preset: dict) -> list[str]:
-        command = super().command(preset)  # ["env", KEY=VALUE ..., "bash", serve.sh]
-        command = [part for part in command if not part.startswith("GPU_UTIL=")]
-        utilization = self.gpu_utilization()
-        if abs(utilization - 0.92) > 1e-9:
-            command.insert(1, f"GPU_UTIL={utilization}")
-        if self.gpu_index is not None:
-            command.insert(1, f"GPU_INDEX={self.gpu_index}")
-        return command
-
-    def gpu_utilization(self) -> float:
-        """vLLM checks at its start that this share of the card is free, even with a KV pool of a fixed size (its
-        only use then). Under WSL nearly the whole card counts as free; on Linux the desktop's share does not.
-        So the share follows the free VRAM the preflight measured, less what vLLM's own start takes first."""
-        utilization = self.config.gpu_memory_utilization
-        card = self.card
-        if card and card.get("mem_total") and card.get("mem_free") is not None:
-            fits = math.floor((card["mem_free"] - NATIVE_START_MARGIN_MIB) / card["mem_total"] * 100) / 100
-            utilization = min(utilization, max(fits, 0.05))
-        return utilization
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            if os.name != "nt":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (OSError, AttributeError):
+                    process.kill()
+            else:
+                process.kill()
 
     def distro_check(self) -> tuple[bool, str]:
-        return True, f"{platform.system()} {platform.release()}"
+        return True, f"{platform.system()} {platform.release()} ({self.config.engine_label})"
+
+    def file_checks(self, preset: dict | None = None) -> list[dict]:
+        missing: list[str] = []
+        if self.config.weights in qwen4.PROFILES:
+            ready = qwen4.runtime_ready(self.prefix_path(), self.config.weights) and qwen4.weights_ready(self.weights_path(), self.config.weights)
+            return [{"id": "files", "label": "Installation", "ok": ready, "blocking": True,
+                     "detail": str(self.weights_path()) if ready else f"Run setup to prepare {self.config.engine_label} and its model."}]
+        if self.runtime_path() is None:
+            missing.append("The q27 engine runtime is not set up")
+        weights = self.weights_path()
+        if not q27_engine.is_checkpoint_complete(weights):
+            label = WEIGHT_PROFILES[self.config.weights]["label"]
+            missing.append(f"Model weights ({label}) are not installed in {weights}")
+        draft = self.draft_path()
+        if draft is not None and not q27_engine.is_checkpoint_complete(draft):
+            label = SPEC_PROFILES[self.config.spec]["label"]
+            missing.append(f"Drafter ({label}) is not installed in {draft}")
+        return [{"id": "files", "label": "Installation", "ok": not missing, "blocking": True,
+                 "detail": "; ".join(missing) if missing else str(self.prefix_path())}]
 
 
 class MockLauncher:
-    """A scripted fake server for tests and screenshots. No GPU, no WSL."""
+    """A scripted fake server for tests and screenshots. No GPU required."""
+
+    host_label = "System"
 
     def __init__(self, config: Config, speed: float = 1.0) -> None:
         self.config = config
@@ -453,10 +372,21 @@ class MockLauncher:
         return [*self_command(), "--mock-server", str(self.config.api_port), "--mock-speed", str(self.speed),
                 "--mock-context", str(preset["context"])]
 
+    def environment(self, preset: dict | None = None) -> dict[str, str]:
+        env = dict(os.environ)
+        env["QWEN_STATION_MOCK_MODEL"] = self.config.model_id
+        env["QWEN_STATION_MOCK_WEIGHTS"] = self.config.weights
+        env.pop("QWEN_STATION_API_KEY", None)
+        env["QWEN_STATION_SUBAGENT_MODEL"] = SUBAGENT_MODEL_ID
+        sub_ctx = int(preset.get("subagent_context", 0)) if preset else 0
+        env["QWEN_STATION_SUBAGENT_CONTEXT"] = str(sub_ctx)
+        if self.config.api_key:
+            env["QWEN_STATION_API_KEY"] = self.config.api_key
+        return env
+
     def stop(self, process: subprocess.Popen | None, log: LogBuffer) -> None:
         if process is not None and process.poll() is None:
             if os.name == "nt":
-                # A venv's python.exe is a launcher with the real interpreter as its child: end the whole tree.
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
                                creationflags=NO_WINDOW)
             else:
@@ -476,10 +406,7 @@ class MockLauncher:
 class Supervisor:
     def __init__(self, config: Config, launcher=None) -> None:
         self.config = config
-        self.launcher = launcher or (
-            MockLauncher(config) if config.mock
-            else ManagedLauncher(config) if config.mode == "managed"
-            else NativeLauncher(config) if config.mode == "native" else WslLauncher(config))
+        self.launcher = launcher or (MockLauncher(config) if config.mock else Q27Launcher(config))
         self.log = LogBuffer()
         self.state = "idle"
         self.state_since = time.time()
@@ -487,7 +414,9 @@ class Supervisor:
         self.message = ""
         self.error: dict | None = None
         self.warning = ""
-        self.fitted: tuple[int, int | None] | None = None  # (context, kv_bytes) when it differs from the preset
+        self.fitted: tuple[int, int | None] | None = None
+        self._kv_pool_bytes: int | None = None
+        self._external_subagent: int | None = None
         self.preset = config.preset
         self.preflight: list[dict] = []
         self.gpu_processes: list[dict] = []
@@ -502,15 +431,12 @@ class Supervisor:
         self._lock = threading.RLock()
         self._op_lock = threading.Lock()
         self._stopping = False
-        self._closed = False  # set on shutdown: a start still in its checks must not launch a server
+        self._closed = False
         self.before_start = None  # called before the checks of every start: the station applies saved settings
-        self._relay: Relay | None = None  # Windows: passes connections from other devices on to the server in WSL
 
     # ---- state -----------------------------------------------------------------
 
     def _set_state(self, state: str, message: str = "") -> None:
-        if state != "ready":
-            self._unshare()
         with self._lock:
             if state != self.state:
                 self.state = state
@@ -538,6 +464,7 @@ class Supervisor:
 
     def snapshot(self) -> dict:
         with self._lock:
+            preset = self.effective_preset()
             return {
                 "state": self.state,
                 "state_since": round(self.state_since, 3),
@@ -546,9 +473,10 @@ class Supervisor:
                 "error": self.error,
                 "warning": self.warning if self.state in ("starting", "ready") else "",
                 "preset": self.preset,
-                "context": self.effective_preset()["context"],
-                "subagent_context": self.effective_preset().get("subagent_context"),
-                "subagent_fits": self.effective_preset().get("subagent_fits"),
+                "context": preset["context"],
+                "max_seqs": self.active_slots,
+                "subagent_context": preset.get("subagent_context"),
+                "subagent_fits": preset.get("subagent_fits"),
                 "preflight": self.preflight,
                 "gpu_processes": self.gpu_processes,
                 "facts": dict(self.facts),
@@ -562,7 +490,7 @@ class Supervisor:
 
     # ---- preflight ---------------------------------------------------------------
 
-    def probe_api(self) -> tuple[str, dict | None]:
+    def probe_api(self, model_id: str | None = None, weights: str | None = None) -> tuple[str, dict | None]:
         """'free', 'ours' (this model already answers) or 'foreign' (something else owns the port)."""
         try:
             status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/v1/models", timeout=2.0,
@@ -574,16 +502,31 @@ class Supervisor:
                 data = json.loads(body).get("data", [])
             except (ValueError, AttributeError):
                 data = []
-            for card in data if isinstance(data, list) else []:
-                if isinstance(card, dict) and card.get("id") == MODEL_ID:
-                    return "ours", card
+            cards = [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
+            main_card = next((card for card in cards if card.get("id") == (model_id or self.config.model_id)), None)
+            if main_card is not None:
+                if (weights or self.config.weights) == basalt.KEY:
+                    try:
+                        code, raw = http_get(f"http://{self.config.local_host}:{self.config.api_port}/props",
+                                             timeout=2, key=self.config.api_key)
+                        if code != 200 or not isinstance(json.loads(raw).get("basalt"), dict):
+                            return "foreign", None
+                    except (OSError, ValueError, AttributeError):
+                        return "foreign", None
+                sub_card = next((card for card in cards if card.get("id") == SUBAGENT_MODEL_ID), None)
+                if sub_card is not None and sub_card.get("max_model_len") != main_card.get("max_model_len"):
+                    main_card = dict(main_card, _subagent_max_model_len=sub_card.get("max_model_len"))
+                return "ours", main_card
         return "foreign", None
 
     def run_preflight(self, port_state: str) -> list[dict]:
-        checks = list(self.launcher.file_checks(PRESETS[self.preset]))
-        ok, detail = self.launcher.distro_check()
-        checks.append({"id": "wsl", "label": getattr(self.launcher, "host_label", "WSL distribution"), "ok": ok,
-                       "blocking": True, "detail": detail})
+        serving_qwen4 = port_state == "ours" and self.config.weights in qwen4.PROFILES
+        checks = []
+        if not serving_qwen4:
+            checks.extend(self.launcher.file_checks(PRESETS[self.preset]))
+            ok, detail = self.launcher.distro_check()
+            checks.append({"id": "system", "label": getattr(self.launcher, "host_label", "System"), "ok": ok,
+                           "blocking": True, "detail": detail})
         checks.append({"id": "port", "label": f"Port {self.config.api_port}", "ok": port_state != "foreign",
                        "blocking": True,
                        "detail": "free" if port_state == "free" else
@@ -591,34 +534,35 @@ class Supervisor:
         processes: list[dict] = []
         warning = ""
         fitted: tuple[int, int] | None = None
-        if not self.config.mock:
+        kv_pool_est: int | None = None
+        if not self.config.mock and not serving_qwen4:
             try:
                 row = gpu.pick(gpu.query_once(), self.config.gpu_match)
-                if row and isinstance(self.launcher, NativeLauncher):
+                if row and isinstance(self.launcher, Q27Launcher):
                     self.launcher.gpu_index = row.get("index")
                     self.launcher.card = row
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 row = None
                 checks.append({"id": "vram", "label": "Free VRAM", "ok": False, "blocking": False,
                                "detail": f"Cannot read nvidia-smi: {exc}"})
-            if row and row.get("mem_total") and row.get("mem_free") is not None:
-                vision = self.config.vision
+            if row and self.config.weights == basalt.KEY:
+                checks.append({"id": "vram", "label": "GPU", "blocking": True, "ok": "5090" in row["name"],
+                               "detail": f"{row['name']}, {_gib(row.get('mem_free') or 0)} GiB free. Basalt fits the expert cache and KV pool."})
+            elif row and self.config.weights in qwen4.PROFILES:
+                free = row.get("mem_free")
+                cpu_layers, required = qwen4.expert_placement(self.config, free)
+                checks.append({"id": "vram", "label": "Free VRAM", "blocking": False,
+                               "ok": free is not None and free >= required,
+                               "detail": f"{free or 0} MiB free, at least {required} MiB needed. Experts from {cpu_layers} layers run on CPU."})
+            elif row and row.get("mem_total") and row.get("mem_free") is not None:
                 preset = PRESETS[self.preset]
-                drafts = self.config.draft_tokens
-                more_drafts = drafts > DEFAULT_DRAFT_TOKENS  # the preset's KV pool is sized for the default
-                adapter = self.config.opencode_adapter
-                reserve = (preset.get("fit_reserve_gib", FIT_RESERVE_GIB) + (VISION_RESERVE_GIB if vision else 0)
-                           + (ADAPTER_RESERVE_GIB if adapter else 0)
-                           - (LINUX_RESERVE_RELIEF_GIB if self.config.mode == "native" else 0))
-                # What must be free for the preset's whole context: the reserve and the KV pool for it. Up to
-                # 1.5.0 this was 0.92 of the card (29.3 GiB), which let the full context start on a card that
-                # then ran full: fast with short prompts, paging with long ones.
+                reserve = FIT_RESERVE_GIB.get(self.config.weights, 17.5)
                 kv_cache = self.config.kv_cache
-                need = math.ceil((reserve + kv_pool_bytes(preset["context"], drafts, kv_cache) / 2 ** 30) * 1024)
+                kv_pool_est = estimated_kv_pool_bytes(row["mem_free"], row["mem_total"], reserve)
+                need = math.ceil((reserve + kv_pool_bytes(preset["context"], kv_cache) / 2 ** 30) * 1024)
                 enough = row["mem_free"] >= need
                 if self.config.fit_context:
-                    fitted = fit_context(row["mem_free"], preset["context"], reserve, drafts, kv_cache,
-                                         fill=self.config.slots > 1)
+                    fitted = fit_context(row["mem_free"], preset["context"], reserve, kv_cache)
                 reduced = fitted is not None and fitted[0] < preset["context"]
                 tight = not enough and not self.config.fit_context and row["mem_free"] >= need - VRAM_TOLERANCE_MIB
                 detail = (f"{_gib(row['mem_free'])} GiB free, {_dots(preset['context'])} tokens need about "
@@ -630,37 +574,19 @@ class Supervisor:
                                "free_mib": row["mem_free"], "need_mib": need, "detail": detail})
                 if reduced:
                     warning = (f"{_gib(row['mem_free'])} GiB of VRAM is free. For {_dots(preset['context'])} "
-                               f"tokens the model needs about {_gib(need)} GiB free, so the context is "
-                               f"{_dots(fitted[0])} tokens. "
-                               + ("Otherwise the server runs out of GPU memory. " if self.config.mode == "native" else
-                                  "Otherwise Windows pages out GPU memory and long sessions get several times "
-                                  "slower. ")
-                               + "For a larger context, close other GPU programs or run the displays on another "
-                                 "graphics card, then start again."
-                               + (f" {drafts} draft tokens per round also take part of the memory."
-                                  if more_drafts else "")
-                               + (f" Vision takes {VISION_RESERVE_GIB} GiB of it; switch it off in the settings "
-                                  "for a larger context." if vision else "")
-                               + (f" The OpenCode adapter takes {ADAPTER_RESERVE_GIB} GiB." if adapter else ""))
-                if tight:
-                    warning = (f"Only {_gib(row['mem_free'])} GiB of VRAM was free at the start, and the model needs "
-                               f"about {_gib(need)} GiB. "
-                               + ("The start can fail with an out-of-memory error." if self.config.mode == "native" else
-                                  "Windows then pages out the GPU memory of other programs. "
-                                  "The start takes longer and the speed can suffer."))
+                               f"tokens q27 needs about {_gib(need)} GiB free, so the context is fitted to "
+                               f"{_dots(fitted[0])} tokens. Close other GPU programs for the full context.")
+                elif tight:
+                    warning = (f"Only {_gib(row['mem_free'])} GiB of VRAM was free at the start, and q27 needs "
+                               f"about {_gib(need)} GiB. Enable automatic context fitting or close other GPU programs.")
                 if not enough:
                     processes = gpu.gpu_processes(max_mib=row["mem_total"])
-                if fitted is None and enough and self.main_first():
-                    # Main session first with the automatic off: the context stays, but the pool takes the VRAM
-                    # the reserve leaves, as the room for the subagents.
-                    room = int((row["mem_free"] / 1024 - reserve) * 2 ** 30)
-                    if room > kv_pool_bytes(preset["context"], drafts, kv_cache):
-                        fitted = (preset["context"], room)
         with self._lock:
             self.preflight = checks
             self.gpu_processes = processes
             self.warning = warning
             self.fitted = fitted
+            self._kv_pool_bytes = kv_pool_est
         if warning:
             self.log.add(warning, "warn")
         return checks
@@ -690,27 +616,38 @@ class Supervisor:
                 if self.before_start:
                     self.before_start()
                 self._start(force)
-            except Exception as exc:  # a crash here must end in a visible state, not a silent thread death
+            except Exception as exc:
                 self.log.add(f"Start aborted: {exc!r}", "error")
                 self._fail(f"Start aborted: {exc}")
 
+    @property
+    def active_slots(self) -> int:
+        return self.facts.get("max_seqs", self.config.active_slots) if self.external else self.config.active_slots
+
+    def main_first(self) -> bool:
+        """The setting applies: it needs at least 2 concurrent slots."""
+        return self.config.main_first and self.config.slots > 1
+
     def effective_preset(self) -> dict:
-        """The preset, with context and KV pool replaced when they were fitted to the free VRAM."""
+        """The preset, with context replaced when fitted to the free VRAM."""
         preset = dict(PRESETS[self.preset])
-        # The pool always follows the context and the draft tokens; the number in the preset is not used.
-        preset["kv_bytes"] = kv_pool_bytes(preset["context"], self.config.draft_tokens, self.config.kv_cache)
+        if self.config.weights in qwen4.PROFILES:
+            configured = self.config.qwen4_tuning.slot_context(self.config.active_slots)
+            preset["context"] = self.facts.get("max_model_len", configured) if self.external else configured
+            return preset
+        preset["kv_bytes"] = kv_pool_bytes(preset["context"], self.config.kv_cache)
         if self.fitted:
             preset["context"] = self.fitted[0]
             if self.fitted[1]:
                 preset["kv_bytes"] = self.fitted[1]
         if self.main_first() and not self.external:
+            pool_bytes = max(preset["kv_bytes"], self._kv_pool_bytes or 0)
             preset["subagent_context"], preset["subagent_fits"] = subagent_context(
-                preset["kv_bytes"], preset["context"], self.config.draft_tokens, self.config.kv_cache)
+                pool_bytes, preset["context"], self.config.kv_cache, self.config.subagent_context,
+            )
+        elif self.external and self._external_subagent:
+            preset["subagent_context"] = self._external_subagent
         return preset
-
-    def main_first(self) -> bool:
-        """The setting applies: it needs a second slot."""
-        return self.config.main_first and self.config.slots > 1
 
     def _start(self, force: bool) -> None:
         port_state, card = self.probe_api()
@@ -723,7 +660,6 @@ class Supervisor:
         blocking = [check for check in failed if check["blocking"]]
         registers = self.config.register_clients and not self.config.mock
         if registers and not blocking:
-            # Before the VRAM gate on purpose: the agents should list the model even while the GPU is busy.
             self.refresh_clients(write=True)
         elif registers:
             self.refresh_clients(write=False)
@@ -739,7 +675,7 @@ class Supervisor:
             self._prepare_network()
         with self._lock:
             self.generation += 1
-            self.facts = {}
+            self.facts = {"engine_version": self.config.engine_label}
             self.started_at = time.time()
             self.ready_at = None
             self._phase_index = 0
@@ -750,16 +686,25 @@ class Supervisor:
             self._set_state("stopped", "Stopped")
             return
         command = self.launcher.command(preset)
-        self.log.add(f"=== Start: preset {self.preset}, context {preset['context']}, "
-                     f"KV {preset['kv_bytes']} bytes, {self.config.slots} slot(s)"
-                     + (f", main session first, subagents up to {preset['subagent_context']} tokens"
-                        if preset.get("subagent_context") else ""), "step")
+        if hasattr(self.launcher, "environment"):
+            try:
+                env = self.launcher.environment(preset)
+            except TypeError:
+                env = self.launcher.environment()
+        else:
+            env = dict(os.environ)
+        sub_note = (f", main session first, subagents up to {preset['subagent_context']} tokens"
+                    if preset.get("subagent_context") else "")
+        self.log.add(
+            f"=== Start {self.config.engine_label}: context {preset['context']}, "
+            f"spec={self.config.effective_spec}, weights={self.config.weights}, "
+            f"{self.config.active_slots} slot(s){sub_note}",
+            "step",
+        )
         try:
-            # Its own session on Linux: Ctrl+C in the terminal reaches the station only, which then
-            # stops the server in order.
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
-                                       start_new_session=os.name != "nt", env=self._server_environment())
+                                       start_new_session=os.name != "nt", env=env)
         except OSError as exc:
             self._fail(f"The start command could not be run: {exc}")
             return
@@ -768,46 +713,64 @@ class Supervisor:
         self._set_state("starting", "Loading the model")
         threading.Thread(target=self._read_output, args=(process,), name="server-log", daemon=True).start()
 
-    def _server_environment(self) -> dict:
-        """The environment of the server process. The API key travels here, never on a command line:
-        vLLM reads VLLM_API_KEY, and WSLENV carries the variable from Windows into the distribution."""
-        environment = dict(os.environ)
-        environment.pop("VLLM_API_KEY", None)  # only the setting decides, not what the desktop happens to export
-        if self.config.api_key:
-            environment["VLLM_API_KEY"] = self.config.api_key
-            if os.name == "nt":
-                carried = [name for name in environment.get("WSLENV", "").split(":") if name]
-                environment["WSLENV"] = ":".join([*carried, "VLLM_API_KEY/u"])
-        return environment
-
     def _adopt(self, card: dict) -> None:
         context = card.get("max_model_len")
+        slots = None
+        external_facts = {}
+        if self.config.qwen4_tuning and not self.config.mock:
+            try:
+                status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/props",
+                                        timeout=2.0, key=self.config.api_key)
+                if status == 200:
+                    props = json.loads(body)
+                    context = props["default_generation_settings"]["n_ctx"]
+                    slots = props["total_slots"]
+                    if isinstance(props.get("basalt"), dict):
+                        version = str(props["basalt"].get("version") or "")[:64]
+                        external_facts["external_engine"] = f"Basalt {version}".strip()
+                        external_facts["external_vision"] = bool((props.get("modalities") or {}).get("vision"))
+                        status, body = http_get(f"http://{self.config.local_host}:{self.config.api_port}/metrics",
+                                                timeout=2.0, key=self.config.api_key)
+                        if status == 200:
+                            metadata = json.loads(body)
+                            engine = metadata.get("engine") if isinstance(metadata, dict) else None
+                            engine = engine if isinstance(engine, dict) else {}
+                            external_facts["external_kv"] = str(engine.get("kv") or "external").upper()
+                            external_facts["external_spec"] = "engine" if int(engine.get("mtp_max") or 0) else "none"
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        sub_ctx = card.get("_subagent_max_model_len")
         with self._lock:
             self.generation += 1
             self.external = True
             self.started_at = None
             self.ready_at = time.time()
-            self.facts = {"max_model_len": context} if context else {}
+            self.facts = {"max_model_len": context, "engine_version": self.config.engine_label} if context else {}
+            if external_facts:
+                self.facts.update(external_facts, engine_version=external_facts["external_engine"])
+            if isinstance(slots, int) and slots > 0:
+                self.facts["max_seqs"] = slots
+            self._external_subagent = int(sub_ctx) if isinstance(sub_ctx, int) and sub_ctx > 0 else None
             for name, values in PRESETS.items():
                 if values["context"] == context:
                     self.preset = name
-            # A server started elsewhere with another context: the agents must get its real limit.
             self.fitted = (context, None) if context and context != PRESETS[self.preset]["context"] else None
         self.log.add("=== The model is already running on this port (started elsewhere). "
                      "Qwen Station only monitors it.", "step")
         if self.config.register_clients and not self.config.mock:
             self.refresh_clients(write=True)
         self._set_state("ready", "Already running, started elsewhere")
-        self._share()
 
     def refresh_clients(self, write: bool) -> None:
         preset = self.effective_preset()
-        result = clients.register_all(self.config.api_base_url, preset["context"], self.config.slots,
-                                      dry_run=not write, variant=preset.get("variant", ""),
+        variant = "" if self.config.weights == "gittensor" else WEIGHT_PROFILES.get(self.config.weights, {}).get("short", self.config.weights)
+        result = clients.register_all(self.config.api_base_url, preset["context"], self.active_slots,
+                                      dry_run=not write, variant=variant,
                                       api_key=self.config.api_key, key_file=data_dir() / KEY_FILE,
-                                      vision=self.config.vision, agents=self.config.agents,
-                                      kv_cache=self.config.kv_cache, subagent=preset.get("subagent_context", 0),
-                                      adapter=self.config.opencode_adapter)
+                                      vision=self.facts.get("external_vision", self.config.vision) if self.external else self.config.vision,
+                                      agents=self.config.agents,
+                                      kv_cache=self.config.kv_cache, spec=self.config.effective_spec, model_id=self.config.model_id,
+                                      subagent=preset.get("subagent_context", 0))
         for entry in result.values():
             if entry.get("changed"):
                 self.log.add(f"--- {entry['client']}: model {entry['model']} {entry['detail']} ({entry['path']})", "step")
@@ -817,12 +780,12 @@ class Supervisor:
             self.clients = result
 
     def _prepare_network(self) -> None:
-        """Before the server starts: open the firewall for the chosen address, or take an earlier rule back."""
+        """Before the server starts: open the Windows firewall for the chosen address, or take an earlier rule back."""
         config = self.config
         where = "all network interfaces" if config.bind_host == ANY_HOST else config.bind_host
         guard = ("Clients need the API key." if config.api_key
                  else "The API has no key: anyone who reaches it can use the model.")
-        if config.mode == "native":
+        if not IS_WINDOWS:
             if config.shared:
                 self.log.add(f"--- Network: the API listens on {where}, port {config.api_port}. {guard} "
                              "Opening the port in your firewall is up to you.", "step")
@@ -850,7 +813,6 @@ class Supervisor:
                          "not get through.", "warn")
 
     def _lan_script(self) -> str:
-        # The script keeps its state next to itself, so it needs a folder that outlives this process.
         source = resource_path(LAN_SCRIPT)
         target = data_dir() / LAN_SCRIPT
         if not target.is_file() or target.read_bytes() != source.read_bytes():
@@ -859,12 +821,10 @@ class Supervisor:
         return str(target)
 
     def _run_lan_script(self, script: str, arguments: list[str], elevated: bool) -> int:
-        """Run the network script. Elevated, a failure (also a declined UAC prompt) raises RuntimeError."""
         base = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass"]
         if not elevated:
             return subprocess.run([*base, "-File", script, *arguments], capture_output=True, timeout=120,
                                   creationflags=NO_WINDOW).returncode
-        # One string for Start-Process: every part in double quotes, inside a single-quoted PowerShell string.
         quoted = " ".join('"' + part.replace("'", "''") + '"' for part in ("-NoProfile", "-ExecutionPolicy",
                                                                            "Bypass", "-File", script, *arguments))
         elevate = ("try { $p = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden "
@@ -906,10 +866,7 @@ class Supervisor:
         self._process_ended(process, code)
 
     def _handle_line(self, raw: bytes, progress: bool) -> None:
-        # wsl.exe reports its own errors in UTF-16; the Linux side writes UTF-8.
-        text = raw.decode("utf-16-le", errors="replace") if raw.count(b"\x00") > len(raw) // 4 and raw \
-            else raw.decode("utf-8", errors="replace")
-        text = text.replace("\x00", "")
+        text = raw.decode("utf-8", errors="replace").replace("\x00", "")
         if not text.strip() or _POLL_NOISE.search(text):
             return
         self.log.add(text, progress=progress)
@@ -924,24 +881,11 @@ class Supervisor:
             for key, pattern, convert in _FACTS:
                 match = pattern.search(text)
                 if match:
-                    if key == "max_model_len" and key in self.facts:
-                        continue  # the drafter logs its own, larger limit after the target's
                     try:
                         self.facts[key] = convert(match.group(1))
                     except ValueError:
                         pass
-            # XQA only hurts on the FlashInfer 0.6 line (vLLM before 0.32); from 0.32 on it is the faster kernel.
-            old_stack = str(self.facts.get("vllm_version", "")).startswith(("0.2", "0.30.", "0.31."))
-            if old_stack and self.facts.get("decode_backend") == "xqa" and XQA_WARNING not in self.warning:
-                self.warning = f"{self.warning} {XQA_WARNING}".strip()
-            new_stack = bool(self.facts.get("vllm_version")) and not old_stack
-            if new_stack and self.facts.get("decode_backend") not in (None, "xqa") and NATIVE_WARNING not in self.warning:
-                self.warning = f"{self.warning} {NATIVE_WARNING}".strip()
-            if text.startswith("=== AUTOTUNE:") and RETUNE_WARNING not in self.warning:
-                self.warning = f"{self.warning} {RETUNE_WARNING}".strip()
-        if READY_MARKER in text:
-            # The server says it listens. On Windows the way to it, WSL's forwarding of 127.0.0.1, appears up to
-            # a second later: three requests sent right at "Ready" were refused in a test on 2026-11-17.
+        if self.config.weights != basalt.KEY and any(marker in text for marker in READY_MARKERS):
             threading.Thread(target=self._ready_when_reachable, name="ready", daemon=True).start()
 
     def _ready_when_reachable(self, patience: float = 10.0) -> None:
@@ -949,7 +893,7 @@ class Supervisor:
         deadline = time.time() + patience
         while time.time() < deadline and self.state == "starting":
             try:
-                if http_get(url, timeout=1.0)[0] == 200:
+                if http_get(url, timeout=1.0, key=self.config.api_key)[0] == 200:
                     break
             except (OSError, urllib.error.URLError):
                 pass
@@ -961,33 +905,9 @@ class Supervisor:
             if self.state != "starting":
                 return
             self.ready_at = time.time()
-        self.log.add(f"=== Ready after {self.ready_at - (self.started_at or self.ready_at):.0f} s. "
+        self.log.add(f"=== Ready after {self.ready_at - (self.started_at or self.ready_at):.1f} s. "
                      f"API: {self.config.api_base_url}", "step")
         self._set_state("ready", "Ready")
-        self._share()
-
-    def _share(self) -> None:
-        """Windows, the model is up: start passing connections from other devices on to it."""
-        config = self.config
-        if config.mock or config.mode == "native" or not config.shared:
-            return  # on Linux the server binds the chosen address itself
-        relay = Relay(config.bind_host, config.api_port)
-        try:
-            relay.start()
-        except OSError as exc:
-            self.log.add(f"The API could not be shared on {config.bind_host}, port {config.api_port}: {exc}. "
-                         "This computer still reaches it.", "warn")
-            return
-        with self._lock:
-            self._relay = relay
-        where = "every address of this computer" if config.bind_host == ANY_HOST else config.bind_host
-        self.log.add(f"--- Network: other devices reach the API on {where}, port {config.api_port}.", "step")
-
-    def _unshare(self) -> None:
-        with self._lock:
-            relay, self._relay = self._relay, None
-        if relay is not None:
-            relay.stop()
 
     def _process_ended(self, process: subprocess.Popen, code: int) -> None:
         with self._lock:
@@ -1018,16 +938,13 @@ class Supervisor:
                 return False
             self._stopping = True
             process = self._process
-            relay, self._relay = self._relay, None
             self.state = "stopping"
             self.state_since = time.time()
             self.message = "Stopping the model"
-        if relay is not None:
-            relay.stop()
         self.log.add("=== Stopping the server", "step")
         with self._op_lock:
             self.launcher.stop(process, self.log)
-            if process is None:  # adopted server: no reader thread will report the end
+            if process is None:
                 self._set_state("stopped", "Stopped")
             else:
                 deadline = time.time() + 20

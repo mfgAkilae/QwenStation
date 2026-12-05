@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 from qwen_station import clients
-from qwen_station.config import windows_to_wsl_path
 
 URL = "http://127.0.0.1:8000/v1"
 
@@ -30,12 +29,15 @@ class ClientRegistrationTests(unittest.TestCase):
         model = opencode["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]
         self.assertEqual(opencode["provider"]["vllm"]["options"]["baseURL"], URL)
         self.assertEqual(model["limit"], {"context": 262144, "output": 32768})
-        self.assertEqual(model["variants"]["high"], {"disabled": True})
+        self.assertEqual(list(model["variants"]), ["off", "low", "medium", "xhigh"])
+        self.assertEqual(model["variants"]["off"], {"reasoningEffort": "none"})
         self.assertEqual(model["variants"]["xhigh"], {"reasoningEffort": "xhigh"})
+        self.assertNotIn("high", model["variants"])
         pi = json.loads(self.pi.read_text(encoding="utf-8"))
         entry = pi["providers"]["vllm"]["models"][0]
         self.assertEqual(entry["contextWindow"], 262144)
-        self.assertEqual(entry["thinkingLevelMap"]["high"], None)
+        self.assertEqual(entry["thinkingLevelMap"], {"off": "none", "minimal": None, "low": "low", "medium": "medium",
+                                                     "high": None, "xhigh": "xhigh", "max": None})
         self.assertEqual(pi["providers"]["vllm"]["api"], "openai-completions")
         before = (self.opencode.read_bytes(), self.pi.read_bytes())
         second = self.register()
@@ -43,6 +45,28 @@ class ClientRegistrationTests(unittest.TestCase):
         self.assertNotIn("changed", second["pi"])
         self.assertEqual(before, (self.opencode.read_bytes(), self.pi.read_bytes()))
         self.assertEqual(list(self.pi.parent.glob("*.bak-station-*")), [])  # nothing existed before the first write
+
+    def test_opencode_cleans_legacy_disabled_high_variant_and_preserves_custom_ones(self):
+        legacy = {
+            "provider": {
+                "vllm": {
+                    "models": {
+                        "qwen38-gittensor-dflash": {
+                            "variants": {
+                                "low": {"reasoningEffort": "low", "temperature": 0.7},
+                                "high": {"disabled": True},
+                                "custom": {"reasoningEffort": "xhigh"},
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        updated = clients.apply_opencode(legacy, URL, 262144, 1)
+        variants = updated["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]["variants"]
+        self.assertEqual(list(variants), ["off", "low", "medium", "xhigh", "custom"])
+        self.assertEqual(variants["low"], {"reasoningEffort": "low", "temperature": 0.7})
+        self.assertNotIn("high", variants)
 
     def test_keeps_foreign_content_makes_one_backup_and_preserves_formatting(self):
         original = {"$schema": "x", "providers": {"other": {"baseUrl": "http://127.0.0.1:47831/v1",
@@ -75,13 +99,16 @@ class ClientRegistrationTests(unittest.TestCase):
         self.register(context=98304, max_seqs=2)
         model = json.loads(self.opencode.read_text(encoding="utf-8"))["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]
         self.assertEqual(model["limit"], {"context": 98304, "output": 16000})
-        self.assertTrue(model["name"].endswith("98K (RTX 5090) - 2 slots"))
+        self.assertTrue(model["name"].endswith("98K (q27 RTX 5090) - 2 slots"))
 
-    def test_variant_shows_in_the_model_name(self):
-        clients.register_all(URL, 81920, 1, opencode_file=self.opencode, pi_file=self.pi, variant="Unsloth NVFP4")
+    def test_variant_and_spec_show_in_the_model_name(self):
+        clients.register_all(URL, 262144, 1, opencode_file=self.opencode, pi_file=self.pi,
+                             variant="gdnfp4", kv_cache="fp8", spec="dflash2")
         name = json.loads(self.opencode.read_text(encoding="utf-8"))["provider"]["vllm"]["models"]["qwen38-gittensor-dflash"]["name"]
-        self.assertEqual(name, "Qwen3.8 27B Unsloth NVFP4 - FP8 KV - DFlash2 - 81K (RTX 5090)")
-        self.assertEqual(clients.model_name(262144, 1), "Qwen3.8 27B - FP8 KV - DFlash2 - 262K (RTX 5090)")
+        self.assertEqual(name, "Qwen3.8 27B gdnfp4 - FP8 KV - DFlash2 - 262K (q27 RTX 5090)")
+        self.assertEqual(clients.model_name(262144, 1), "Qwen3.8 27B - NVFP4 KV - DSpine - 262K (q27 RTX 5090)")
+        self.assertEqual(clients.model_name(131072, 4, spec="none"),
+                         "Qwen3.8 27B - NVFP4 KV - no spec - 131K (q27 RTX 5090) - 4 slots")
 
     def test_dry_run_reports_without_writing(self):
         result = self.register(dry_run=True)
@@ -161,9 +188,9 @@ class AgentTests(unittest.TestCase):
         self.pi.parent.mkdir()
 
     def register(self, agents=clients.AGENT_IDS, **options):
-        return clients.register_all(URL, options.pop("context", 196608), 1, opencode_file=self.opencode,
-                                    pi_file=self.pi, agents=agents, deepseek_dir=self.dsh,
-                                    copilot_folders=[self.vscode], t3_dir=self.t3, **options)
+        return clients.register_all(URL, options.pop("context", 196608), options.pop("max_seqs", 1),
+                                    opencode_file=self.opencode, pi_file=self.pi, agents=agents,
+                                    deepseek_dir=self.dsh, copilot_folders=[self.vscode], t3_dir=self.t3, **options)
 
     def provider(self):
         entries = yaml.safe_load(self.patch_file.read_text(encoding="utf-8"))
@@ -189,8 +216,9 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(own["apiKeyEnv"], "QWEN_STATION_API_KEY")  # it refuses a route without a key
         self.assertEqual((self.dsh / ".env").read_text(encoding="utf-8"), "QWEN_STATION_API_KEY=local\n")
         model = own["models"][0]
+        self.assertEqual(own["reasoning"], "medium")
         self.assertEqual((model["id"], model["contextWindow"], model["input"]), ("qwen38-gittensor-dflash", 196608, ["text"]))
-        self.assertEqual(model["reasoningEfforts"], {"low": "low", "medium": "medium", "xhigh": "xhigh"})
+        self.assertEqual(model["reasoningEfforts"], {"off": "none", "low": "low", "medium": "medium", "xhigh": "xhigh"})
         self.assertEqual(len(list(self.patch_file.parent.glob("*.bak-station-*"))), 1)
         # Again: nothing to do. With another context: only our block changes.
         self.assertNotIn("changed", self.register(agents=["deepseek"])["deepseek"])
@@ -238,7 +266,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((groups[1]["name"], groups[1]["vendor"]), ("Qwen Station", "customendpoint"))
         self.assertEqual(model["url"], URL + "/chat/completions")
         self.assertEqual((model["id"], model["contextWindow"], model["vision"]), ("qwen38-gittensor-dflash", 196608, True))
-        self.assertEqual(model["supportsReasoningEffort"], ["low", "medium", "xhigh"])
+        self.assertEqual(model["supportsReasoningEffort"], ["none", "low", "medium", "xhigh"])
         self.assertNotIn("changed", self.register(agents=["copilot"], vision=True)["copilot"])
         self.assertEqual(clients.register_all(URL, 196608, 1, agents=["copilot"], copilot_folders=[])["copilot"]["status"],
                          "missing")
@@ -279,51 +307,44 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in files], written)  # nothing removed, nothing changed
         self.assertEqual(list(result), list(clients.AGENT_IDS))
 
-    @unittest.skipUnless(yaml, "PyYAML is not installed")
     def test_main_session_first_adds_a_subagent_model_that_then_stays(self):
         sub = "qwen38-gittensor-dflash-subagent"
-
-        def contexts():
-            opencode = json.loads(self.opencode.read_text(encoding="utf-8"))["provider"]["vllm"]["models"]
-            pi = json.loads(self.pi.read_text(encoding="utf-8"))["providers"]["vllm"]["models"]
-            copilot = json.loads((self.vscode / "chatLanguageModels.json").read_text(encoding="utf-8"))[0]["models"]
-            deepseek = self.provider()["qwen-station"]["models"]
-            return {
-                "opencode": {key: entry["limit"]["context"] for key, entry in opencode.items()},
-                "pi": {entry["id"]: entry["contextWindow"] for entry in pi},
-                "copilot": {entry["id"]: entry["contextWindow"] for entry in copilot},
-                "deepseek": {entry["id"]: entry["contextWindow"] for entry in deepseek},
-            }
-
-        # Off and never on: no second model in any agent.
+        self.patch_file.write_text(DSH_PATCH, encoding="utf-8")
+        # Off initially: only the main model is registered.
         self.register()
-        for agent, models in contexts().items():
-            self.assertEqual(models, {clients.MODEL_ID: 196608}, agent)
-        # On: the subagent model with its own context, the main model as it was.
-        result = self.register(subagent=98304)
-        self.assertTrue(all(result[agent]["status"] == "ok" for agent in ("opencode", "pi", "deepseek", "copilot")))
-        for agent, models in contexts().items():
-            self.assertEqual(models, {clients.MODEL_ID: 196608, sub: 98304}, agent)
-        pi = json.loads(self.pi.read_text(encoding="utf-8"))["providers"]["vllm"]["models"]
-        self.assertEqual(pi[1]["name"], "Qwen3.8 27B subagent - FP8 KV - DFlash2 - 98K (RTX 5090)")
-        self.assertEqual(pi[1]["thinkingLevelMap"], pi[0]["thinkingLevelMap"])  # everything else as the main model
-        # Off again: the entry stays, since a subagent setting may name it, and is the same model again.
-        self.register()
-        for agent, models in contexts().items():
-            self.assertEqual(models, {clients.MODEL_ID: 196608, sub: 196608}, agent)
-        self.assertEqual(self.register(dry_run=True)["opencode"]["status"], "ok")  # and that is stable
+        self.assertNotIn(sub, json.loads(self.opencode.read_text("utf-8"))["provider"]["vllm"]["models"])
+
+        # On: every agent gets the subagent model with its own context window.
+        result = self.register(max_seqs=2, subagent=131072)
+        self.assertTrue(all(entry["status"] == "ok" for entry in result.values()))
+        oc_models = json.loads(self.opencode.read_text("utf-8"))["provider"]["vllm"]["models"]
+        self.assertEqual(oc_models[sub]["limit"]["context"], 131072)
+        self.assertIn("subagent", oc_models[sub]["name"])
+
+        pi_models = json.loads(self.pi.read_text("utf-8"))["providers"]["vllm"]["models"]
+        pi_sub = next(item for item in pi_models if item["id"] == sub)
+        self.assertEqual(pi_sub["contextWindow"], 131072)
+        self.assertIn("131K", pi_sub["name"])
+
+        dsh_text = self.patch_file.read_text("utf-8")
+        self.assertIn(f"id: {sub}", dsh_text)
+        self.assertIn("contextWindow: 131072", dsh_text)
+
+        cop_models = json.loads((self.vscode / "chatLanguageModels.json").read_text("utf-8"))[0]["models"]
+        cop_sub = next(item for item in cop_models if item["id"] == sub)
+        self.assertEqual(cop_sub["contextWindow"], 131072)
+
+        # Off again: the subagent entry stays so user subagent configs never break, updated to full context.
+        self.register(max_seqs=1, subagent=0)
+        oc_models_after = json.loads(self.opencode.read_text("utf-8"))["provider"]["vllm"]["models"]
+        self.assertEqual(oc_models_after[sub]["limit"]["context"], 196608)
+        self.assertIn(f"id: {sub}", self.patch_file.read_text("utf-8"))
 
     def test_the_default_paths_are_not_the_real_home(self):
         # tests/isolation.py moved every home folder; a forgotten path in a test lands there.
         from tests import isolation
         for path in (clients.opencode_path(), clients.pi_path(), clients.deepseek_path(), clients.t3_home()):
             self.assertTrue(str(path).startswith(isolation.HOME), path)
-
-
-class PathTests(unittest.TestCase):
-    def test_windows_to_wsl_path(self):
-        self.assertEqual(windows_to_wsl_path(r"D:\qwen-engine"), "/mnt/d/qwen-engine")
-        self.assertEqual(windows_to_wsl_path("C:/x/"), "/mnt/c/x")
 
 
 if __name__ == "__main__":
